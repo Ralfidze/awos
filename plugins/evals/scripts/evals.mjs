@@ -34,7 +34,7 @@ const USAGE = `Usage: evals.mjs <verb> [options]
   lesson    --case <id>
   mark
   list
-  setup     --case <id> --dir <new dir> [--with <path>]...
+  setup     --case <id> --dir <new dir> [--with <path>]... [--base-awos]
   answer    --case <id> --out <dir>
   generated --case <id> --dir <tree>
   score     --case <id> [--expect pass|fail] [--record before|after]
@@ -44,7 +44,7 @@ Common: --repo <path> (default: current directory), --branch <name>,
         --key-pattern <regex> (ticket keys; default Jira-style ABC-123)`;
 
 // ---- arguments --------------------------------------------------------------
-const BOOL = new Set(['control', 'force', 'help']);
+const BOOL = new Set(['control', 'force', 'help', 'base-awos']);
 const MULTI = new Set(['with']);
 function parseArgs(argv) {
   const o = { _: [] };
@@ -104,6 +104,9 @@ function defaultBranch(tryGit) {
 // ---- what counts as what ----------------------------------------------------
 const SPEC_ROOT = 'context/spec';
 const SPEC_DOCS = ['functional-spec.md', 'technical-considerations.md'];
+// What the installer writes: the commands, templates and scripts, the
+// wrappers, and the agents AWOS ships.
+const AWOS_PATHS = ['.awos', '.claude/commands/awos', '.claude/agents/awos'];
 const EVALS_ROOT = 'context/evals';
 // Read by /awos:spec (first section) and /awos:tech (second section).
 const LESSONS_FILE = 'context/product/lessons.md';
@@ -1209,6 +1212,20 @@ function cmdSetup(o) {
         `no functional-spec.md for ${c.spec} at ${short(c.specCommit)}: a technical case needs one`
       );
   }
+  // The framework under test is the one installed in the working tree, not
+  // the one the project had at the base commit: an old spec command reads no
+  // lessons file. Both a before and an after tree get it, so the context fix
+  // stays the only difference between them.
+  const framework = [];
+  if (!o['base-awos'])
+    for (const rel of AWOS_PATHS) {
+      const src = path.join(ctx.repo, ...rel.split('/'));
+      if (!fs.existsSync(src)) continue;
+      const dst = path.join(dir, ...rel.split('/'));
+      fs.rmSync(dst, { recursive: true, force: true });
+      copyScrubbed(src, dst, [], { files: 0, scrubbed: 0 });
+      framework.push(rel);
+    }
   const stats = { files: 0, scrubbed: 0 };
   for (const w of withPaths)
     copyScrubbed(w.abs, path.join(dir, w.rel), c.scrub || [], stats);
@@ -1237,6 +1254,13 @@ function cmdSetup(o) {
     `Tree: ${dir}`,
     `Case: ${c.id} (${c.class}); base ${short(c.base)}; context fix: ${withPaths.length ? withPaths.map((w) => w.rel).join(', ') : 'none (a run before the fix)'}`,
   ];
+  out.push(
+    framework.length
+      ? `AWOS: the working tree's ${framework.join(', ')} (the version under test)`
+      : o['base-awos']
+        ? 'AWOS: as installed at the base commit (--base-awos)'
+        : 'AWOS: none installed in the working tree; the tree has what the base commit had'
+  );
   if (withPaths.length)
     out.push(
       `Copied ${stats.files} files; removed ${stats.scrubbed} lines that name ${(c.scrub || []).join(', ') || 'no key'}`

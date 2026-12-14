@@ -543,6 +543,39 @@ test('setup builds a tree from before the spec, with no history and no answer', 
   );
 });
 
+test('setup gives the tree the AWOS of the working tree, not the one of the base commit', () => {
+  // The project "installs" a newer AWOS after the base commit: the working
+  // tree holds a spec command that the base commit does not have.
+  write('.awos/commands/spec.md', '# spec command, the version under test\n');
+  write('.claude/commands/awos/spec.md', '@.awos/commands/spec.md\n');
+  const dir = path.join(trees, 'awos-current');
+  const r = evals('setup', '--case', 'proj-11', '--dir', dir);
+  assert.equal(r.status, 0, `setup must build the tree: ${r.err}`);
+  assert.equal(
+    fs.readFileSync(path.join(dir, '.awos', 'commands', 'spec.md'), 'utf8'),
+    '# spec command, the version under test\n',
+    'a before tree, with no --with, still runs the commands installed in the working tree: the context fix must be the only difference between before and after'
+  );
+  assert.ok(
+    fs.existsSync(path.join(dir, '.claude', 'commands', 'awos', 'spec.md')),
+    'the wrappers come with the commands'
+  );
+  assert.ok(
+    /AWOS: the working tree's \.awos/.test(r.out),
+    'setup says which AWOS the tree runs'
+  );
+
+  const old = path.join(trees, 'awos-base');
+  const b = evals('setup', '--case', 'proj-11', '--dir', old, '--base-awos');
+  assert.equal(b.status, 0, `setup --base-awos must build the tree: ${b.err}`);
+  assert.ok(
+    !fs.existsSync(path.join(old, '.awos')),
+    '--base-awos keeps what the base commit had, here no AWOS at all'
+  );
+  fs.rmSync(path.join(repo, '.awos'), { recursive: true });
+  fs.rmSync(path.join(repo, '.claude'), { recursive: true });
+});
+
 test('setup --with copies the context fix and removes the lines that name the bug', () => {
   write(
     'context/product/lessons.md',
