@@ -521,6 +521,16 @@ test('setup builds a tree from before the spec, with no history and no answer', 
     /AWOS_UNATTENDED=1 claude -p/.test(r.out),
     'setup prints the unattended command to run in the tree'
   );
+  assert.ok(
+    /--permission-mode acceptEdits --allowedTools .*'Bash\(\.awos\/scripts\/\*\)'/.test(
+      r.out
+    ),
+    'the printed command allows file edits and the AWOS scripts: a headless run denies every tool that would prompt'
+  );
+  assert.ok(
+    !/dangerously-skip-permissions/.test(r.out),
+    'the printed command never turns every permission check off'
+  );
 
   assert.equal(
     evals('setup', '--case', 'proj-11', '--dir', path.join(repo, 'inside'))

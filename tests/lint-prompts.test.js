@@ -2675,9 +2675,10 @@ test('evals skills, grader and script are wired together', () => {
     'skills/run/SKILL.md must dispatch evals:grader with only the document path and the question'
   );
   assert.ok(
-    /--dangerously-skip-permissions/.test(skills.run) &&
-      /explicit choice/.test(skills.run),
-    "skills/run/SKILL.md must start headless runs with permission prompts off only on the user's explicit choice"
+    !/--dangerously-skip-permissions/.test(skills.run) &&
+      /as `setup` printed it/.test(skills.run) &&
+      /writes no document/.test(skills.run),
+    'skills/run/SKILL.md must run each command with the permission flags setup printed, never with every permission check off: a headless run without them writes no document'
   );
   assert.ok(
     /--expect fail --record before/.test(skills.run) &&

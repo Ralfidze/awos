@@ -104,6 +104,21 @@ function defaultBranch(tryGit) {
 // ---- what counts as what ----------------------------------------------------
 const SPEC_ROOT = 'context/spec';
 const SPEC_DOCS = ['functional-spec.md', 'technical-considerations.md'];
+// A headless run has nobody to answer a permission prompt, so a tool that
+// would prompt is denied and the run writes no document. These flags allow
+// what a spec command needs and nothing wider: file edits in the tree, the
+// AWOS scripts, the web lane, and the read of AWOS_UNATTENDED.
+const RUN_PERMISSIONS = [
+  '--permission-mode acceptEdits',
+  '--allowedTools',
+  "'Bash(printenv AWOS_UNATTENDED)'",
+  "'Bash(.awos/scripts/*)'",
+  "'Bash(bash .awos/scripts/*)'",
+  "'Bash(node .awos/scripts/*)'",
+  `'Bash(node ".awos/scripts/*)'`,
+  'WebSearch',
+  'WebFetch',
+].join(' ');
 // What the installer writes: the commands, templates and scripts, the
 // wrappers, and the agents AWOS ships.
 const AWOS_PATHS = ['.awos', '.claude/commands/awos', '.claude/agents/awos'];
@@ -1267,7 +1282,7 @@ function cmdSetup(o) {
     );
   out.push(`Prompt: ${promptFile}`);
   out.push(
-    `Run: cd '${dir}' && AWOS_UNATTENDED=1 claude -p "$(cat '${promptFile}')" --strict-mcp-config`
+    `Run: cd '${dir}' && AWOS_UNATTENDED=1 claude -p "$(cat '${promptFile}')" --strict-mcp-config ${RUN_PERMISSIONS}`
   );
   process.stdout.write(out.join('\n') + '\n');
 }

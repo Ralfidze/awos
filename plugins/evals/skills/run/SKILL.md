@@ -69,9 +69,11 @@ The script prints the prompt file and the command for each tree. Three runs per 
 Each run is the case's own command (`/awos:spec <original request>` or `/awos:tech <spec>`) in its tree, unattended. A spec run can take up to an hour. Ask with `AskUserQuestion`:
 
 1. **Print the commands** — the user runs them in their own terminals and comes back with `/evals:run <id> <mode>`; you then continue from Step 5 with the trees that exist.
-2. **Run them here, headless** — you start every tree's command in the background, with permission prompts off inside the throwaway trees.
+2. **Run them here, headless** — you start every tree's command in the background.
 
-For the second option, start one background `Bash` call per tree, all in one message: the command `setup` printed, with `--dangerously-skip-permissions` added and its output redirected to `<tree>.log`. The flag is why this option needs the user's explicit choice. You are notified when each run exits; until then there is nothing to poll.
+Give each command as `setup` printed it. A headless run has nobody to answer a permission prompt, so it denies every tool that would ask; the printed flags allow file edits in the tree, the AWOS scripts and the web lane, and nothing wider. A command without them writes no document.
+
+For the second option, start one background `Bash` call per tree, all in one message: the printed command with its output redirected to `<tree>.log`. You are notified when each run exits; until then there is nothing to poll.
 
 Two conditions make a before and an after run comparable; state them with the commands:
 

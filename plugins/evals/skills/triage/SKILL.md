@@ -80,7 +80,7 @@ Ask with `AskUserQuestion`, three questions in one call:
 
 **A candidate is kept or dropped only by the user's answer.** When the question is dismissed, or the run is unattended (`AWOS_UNATTENDED` is set), record nothing for that candidate and go to Step 6. Triage is the judgment this workflow exists to collect, so there is no default.
 
-A business case also needs its **input**: the original request as the team received it, usually the ticket text. Ask the user to paste it. Do not write it yourself from the spec or from the fix: both were written after the research, and the fix names the answer. When the user has no text at hand, keep the case without an input; `/evals:run` will refuse it until the `input` field of its `case.json` is filled.
+A business case also needs its **input**: the original request as the team received it, usually the ticket text or the message that asked for the feature. When the answer is **Business case**, ask for it in a second `AskUserQuestion` call before Step 5, so the case is complete when it is written: the user pastes the text through "Other", or selects **Keep it without an input**. When the spec's first version links the request (a ticket, a chat thread), name the link in the question so the user can open it, and say that a clarification that came later stays out. Do not write it yourself from the spec or from the fix: both were written after the research, and the fix names the answer. A case kept without an input is refused by `/evals:run` until the `input` field of its `case.json` is filled.
 
 ## Step 5: Record
 
