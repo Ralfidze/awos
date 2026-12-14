@@ -5,6 +5,8 @@
 //   find       which fix repaired which spec (git blame, run.md) -> candidates
 //   card       everything git knows about one candidate
 //   keep|drop  record the user's triage decision (case.json / dropped.json)
+//   lesson     add a kept case's rule to context/product/lessons.md
+//   mark       record that the fixes up to the branch tip were triaged
 //   list       the kept cases with their recorded results
 //   setup      a standalone tree at the commit before the spec was written
 //   answer     the spec before and after the fix, to calibrate the question
@@ -29,6 +31,8 @@ const USAGE = `Usage: evals.mjs <verb> [options]
   keep      --spec <dir> --control --class business|technical
             --question <text> [--input ...] [--id <id>]
   drop      --fix <sha> --reason <text>
+  lesson    --case <id>
+  mark
   list
   setup     --case <id> --dir <new dir> [--with <path>]...
   answer    --case <id> --out <dir>
@@ -101,6 +105,20 @@ function defaultBranch(tryGit) {
 const SPEC_ROOT = 'context/spec';
 const SPEC_DOCS = ['functional-spec.md', 'technical-considerations.md'];
 const EVALS_ROOT = 'context/evals';
+// Read by /awos:spec (first section) and /awos:tech (second section).
+const LESSONS_FILE = 'context/product/lessons.md';
+const LESSON_SECTIONS = {
+  business: '## Functional spec',
+  technical: '## Technical spec',
+};
+const LESSONS_HEADER = `# Lessons
+
+Rules learned from bugs that a spec should have prevented. \`/awos:spec\` reads the "Functional spec" section and \`/awos:tech\` reads the "Technical spec" section before they draft. One rule per line. \`/evals:triage\` adds a rule when a case is kept; edit or remove a rule by hand when it stops being true.
+
+${LESSON_SECTIONS.business}
+
+${LESSON_SECTIONS.technical}
+`;
 // Paths that are not product code: specs, docs, agent config, lockfiles.
 const EXCLUDE = [
   ':(exclude)context/**',
@@ -958,6 +976,79 @@ function cmdDrop(o) {
   process.stdout.write(`Dropped ${short(full)}: ${reason}\n`);
 }
 
+// ---- lesson / mark ----------------------------------------------------------------
+function cmdLesson(o) {
+  const ctx = open(o);
+  const c = loadCase(ctx, need(o, 'case', 'lesson'));
+  const heading = LESSON_SECTIONS[c.class];
+  if (!heading)
+    die(
+      `case "${c.id}" is ${c.class}: only a business or a technical case has a rule for a spec`
+    );
+  const rule = String(c.lesson || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!rule)
+    die(
+      `case "${c.id}" has no lesson: put one general line in "lesson" of ${EVALS_ROOT}/cases/${c.id}/case.json`
+    );
+  // The rule must survive setup's scrub, which drops lines that name the bug.
+  const named = (c.scrub || []).find((k) => rule.includes(k));
+  if (named)
+    die(
+      `the lesson names ${named}: state the rule without the ticket, or an eval run will remove the line`
+    );
+  const file = path.join(ctx.repo, LESSONS_FILE);
+  const tag = `(case: ${c.id})`;
+  const entry = `- ${rule} ${tag}`;
+  const text = fs.existsSync(file)
+    ? fs.readFileSync(file, 'utf8')
+    : LESSONS_HEADER;
+  let rows = text.replace(/\n+$/, '').split('\n');
+  const had = rows.some((l) => l.includes(tag));
+  rows = rows.filter((l) => !l.includes(tag));
+  let at = rows.findIndex((l) => l.trim() === heading);
+  if (at === -1) {
+    rows.push('', heading);
+    at = rows.length - 1;
+  }
+  // The section runs to the next heading, or to the end of the file.
+  let end = rows.findIndex((l, i) => i > at && /^## /.test(l));
+  if (end === -1) end = rows.length;
+  const body = rows.slice(at + 1, end);
+  while (body.length && !body[body.length - 1].trim()) body.pop();
+  while (body.length && !body[0].trim()) body.shift();
+  body.push(entry);
+  rows.splice(
+    at + 1,
+    end - (at + 1),
+    '',
+    ...body,
+    ...(end < rows.length ? [''] : [])
+  );
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, rows.join('\n') + '\n');
+  process.stdout.write(
+    `${had ? 'Updated' : 'Added'} the rule of case "${c.id}" under "${heading.slice(3)}" in ${LESSONS_FILE}\n`
+  );
+}
+
+function cmdMark(o) {
+  const ctx = open(o);
+  const tip = ctx
+    .tryGit('rev-parse', '--verify', '-q', `${ctx.branch}^{commit}`)
+    .trim();
+  if (!tip) die(`no branch ${ctx.branch}`);
+  const file = path.join(ctx.repo, EVALS_ROOT, 'state.json');
+  writeJson(file, {
+    triagedThrough: tip,
+    date: new Date().toISOString().slice(0, 10),
+  });
+  process.stdout.write(
+    `Recorded in ${path.relative(ctx.repo, file)}: fixes up to ${short(tip)} on ${ctx.branch} were offered for triage\n`
+  );
+}
+
 const rate = (r) => (r ? `${r.passed} of ${r.runs}` : '');
 function cmdList(o) {
   const ctx = open(o);
@@ -1331,6 +1422,8 @@ const verbs = {
   card: cmdCard,
   keep: cmdKeep,
   drop: cmdDrop,
+  lesson: cmdLesson,
+  mark: cmdMark,
   list: cmdList,
   setup: cmdSetup,
   answer: cmdAnswer,

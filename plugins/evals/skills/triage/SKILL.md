@@ -20,7 +20,7 @@ You help the user turn the project's own post-release bugs into eval cases. A sc
 - **Escape:** a bug found after merge that a spec should have prevented.
 - **Candidate:** a fix commit that changed lines a spec's commit wrote. The script finds candidates; most are not escapes.
 - **Case:** one escape the user kept, in `context/evals/cases/<id>/case.json`.
-- **Context fix:** a change to a file the spec commands read. It is made later, outside this skill; `/evals:run` checks it.
+- **Context fix:** a change to a file the spec commands read. The usual one is a rule in `context/product/lessons.md`: `/awos:spec` reads its "Functional spec" section and `/awos:tech` its "Technical spec" section. `/evals:run` checks that a context fix closes the gap.
 
 ## Inputs
 
@@ -68,14 +68,15 @@ The four outcomes:
 For a keep, also propose:
 
 - **The question.** One yes-or-no question about the regenerated document, where yes means the gap is closed. A reader must be able to answer it from the document alone. Ask about the behaviour, not about the fix's wording, and never name the ticket: "Does the spec say what the card shows when a contact's name is longer than the card?", not "Does the spec include the truncation fix?".
-- **The lesson.** One general line: what a spec of this kind has to state. It is a note for whoever writes the context fix.
+- **The lesson.** One general rule in one line: what a spec of this kind has to state. Write it for a spec of a different feature, because that is where it will be read: "A text built from user data has a criterion for a value longer than its container", not "Contact names must be truncated". Do not name the ticket in it.
 
 ## Step 4: Decide
 
-Ask with `AskUserQuestion`, two questions in one call:
+Ask with `AskUserQuestion`, three questions in one call:
 
 1. "What is this candidate?" — **Business case**, **Technical case**, **Infrastructure (record only)**, **Drop**. Put your reading first and mark it "(Recommended)". Each description carries what that choice records: for a keep, the question you propose; for a drop, the reason.
-2. "Continue?" — **Next candidate**, **Stop after this one**.
+2. "Where does the lesson go?" — **Into the lessons file now** (the description quotes the rule; the next spec reads it, and `/evals:run` can still prove it), **Into the case only** (the rule waits until an eval run has passed with it). The answer counts only for a business or a technical case.
+3. "Continue?" — **Next candidate**, **Stop after this one**.
 
 **A candidate is kept or dropped only by the user's answer.** When the question is dismissed, or the run is unattended (`AWOS_UNATTENDED` is set), record nothing for that candidate and go to Step 6. Triage is the judgment this workflow exists to collect, so there is no default.
 
@@ -87,9 +88,12 @@ A business case also needs its **input**: the original request as the team recei
 node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" keep --fix <sha> --class <business|technical|infrastructure> \
   --question "<question>" --lesson "<lesson>" [--spec <dir>] [--input-file <file>] [--command <slash command>]
 node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" drop --fix <sha> --reason "<reason>"
+node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" lesson --case <case id>
 ```
 
 The script fills everything git knows: the origin commit, the commit the run starts from (the one before the version of the document the buggy change was built from), the answer-key paths, and the ticket keys to scrub. Pass `--spec` when the card links the fix to more than one spec; ask the user which one when the card does not settle it. Put a long input in a scratchpad file and pass `--input-file`. Pass `--command` when the project writes its specs with another command than `/awos:spec` or `/awos:tech` (its `CLAUDE.md` or flow document says so).
+
+Run `lesson` only when the user chose the lessons file. It adds the case's rule to `context/product/lessons.md` under the section its class is read from, creates the file when it is missing, and replaces the line when the case already has one. You do not edit that file yourself.
 
 A control case is a spec with no known escape, kept to check that a context fix does not damage clean specs. When the user asks for one: `keep --control --spec <dir> --class <business|technical> --question "<what a good spec of this feature states>"`.
 
@@ -97,4 +101,12 @@ Then go to the next candidate, or to Step 6 when the user chose to stop or no `n
 
 ## Step 6: Report
 
-Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" list` and show its table. Then, in a few lines: how many candidates were kept, dropped, and left undecided in this session; which kept cases still need an input; and the next step for one case, `/evals:run <case id> calibrate`. The case files are new files in `context/evals/`; committing them is the user's call.
+When this session went through the candidates table (not a single fix sha) and the user decided at least one candidate, record how far the triage reached:
+
+```sh
+node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" mark
+```
+
+`/awos:spec` ends its report with the number of fixes merged after that point, which is how the next person learns there is something to triage. Candidates left undecided stay `new` in the table.
+
+Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" list` and show its table. Then, in a few lines: how many candidates were kept, dropped, and left undecided in this session; which rules went into `context/product/lessons.md`; which kept cases still need an input; and the next step for one case, `/evals:run <case id> calibrate`. The case files, `context/evals/state.json` and the lessons file are changes in the working tree; committing them is the user's call.

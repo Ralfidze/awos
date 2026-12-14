@@ -60,7 +60,7 @@ One tree per run, outside the repository, named `../<repository name>-evals/<cas
 node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" setup --case <id> --dir <tree> [--with <path>]...
 ```
 
-The tree is the base commit with no git history, so a run cannot read the fix or the spec version it has to write. A spec that was delivered in increments is in the tree in its earlier version; a technical case has the functional spec and no technical spec. For `before`, pass no `--with`. For `after`, pass each path of the context fix; the script copies them from the working tree and removes every line that names the bug's ticket. When the mode is `after` and no `--with` was given, ask the user in prose which files hold the context fix: there are no options to offer, and a tree without the fix is a second `before` run.
+The tree is the base commit with no git history, so a run cannot read the fix or the spec version it has to write. A spec that was delivered in increments is in the tree in its earlier version; a technical case has the functional spec and no technical spec. For `before`, pass no `--with`. For `after`, pass each path of the context fix; the script copies them from the working tree and removes every line that names the bug's ticket. When the case's rule is in `context/product/lessons.md`, that file is the context fix: `--with context/product/lessons.md`. When the mode is `after` and no `--with` was given, ask the user in prose which files hold the context fix: there are no options to offer, and a tree without the fix is a second `before` run.
 
 The script prints the prompt file and the command for each tree. Three runs per side is the minimum that tells a fix that works from a lucky run; do not go below the user's `--runs`.
 

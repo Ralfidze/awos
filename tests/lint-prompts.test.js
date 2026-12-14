@@ -2607,7 +2607,15 @@ test('evals skills, grader and script are wired together', () => {
     skills[name] = body;
   }
 
-  for (const verb of ['find', 'card', 'keep', 'drop', 'list']) {
+  for (const verb of [
+    'find',
+    'card',
+    'keep',
+    'drop',
+    'lesson',
+    'mark',
+    'list',
+  ]) {
     assert.ok(
       new RegExp(`evals\\.mjs" ${verb}\\b`).test(skills.triage),
       `skills/triage/SKILL.md must call the script's "${verb}" verb`
@@ -2624,6 +2632,8 @@ test('evals skills, grader and script are wired together', () => {
     'card',
     'keep',
     'drop',
+    'lesson',
+    'mark',
     'list',
     'setup',
     'answer',
@@ -2695,6 +2705,93 @@ test('evals skills, grader and script are wired together', () => {
     /"pass": (true|false)/.test(grader.body) && /"quote"/.test(grader.body),
     'the grader must reply with the JSON verdict shape the script scores: pass and quote'
   );
+});
+
+test('the lessons file has one path and two sections that its writer and its two readers agree on', () => {
+  // context/product/lessons.md is written by the evals plugin (`lesson`) and
+  // read by two core commands. A heading or path that drifts on one side
+  // makes the rules silently unread.
+  const evalsSrc = readUtf8(
+    path.join(repoRoot, 'plugins', 'evals', 'scripts', 'evals.mjs')
+  );
+  const spec = readUtf8(path.join(repoRoot, 'commands', 'spec.md'));
+  const tech = readUtf8(path.join(repoRoot, 'commands', 'tech.md'));
+  const lessonsPath = 'context/product/lessons.md';
+  assert.ok(
+    evalsSrc.includes(`'${lessonsPath}'`),
+    `evals.mjs must write lessons to ${lessonsPath}`
+  );
+  for (const [label, body, heading] of [
+    ['commands/spec.md', spec, '## Functional spec'],
+    ['commands/tech.md', tech, '## Technical spec'],
+  ]) {
+    assert.ok(
+      body.includes(`\`${lessonsPath}\``),
+      `${label} must read ${lessonsPath} — the fixed path the evals plugin writes`
+    );
+    assert.ok(
+      body.includes(`\`${heading}\``),
+      `${label} must read the "${heading}" section of the lessons file`
+    );
+    assert.ok(
+      evalsSrc.includes(`'${heading}'`),
+      `evals.mjs must write rules under "${heading}", the section ${label} reads`
+    );
+    assert.ok(
+      /A rule the feature does not fall under adds nothing/.test(body),
+      `${label} must leave out a lesson the feature does not fall under — a lesson is a check, not a section to fill`
+    );
+  }
+  assert.ok(
+    /when it exists, its `## Functional spec` section only/.test(spec) &&
+      /the file's absence needs no note/.test(spec),
+    'commands/spec.md must treat the lessons file as optional: read when present, silent when absent'
+  );
+});
+
+test('/awos:spec ends its report with the pending-fixes hint, and the hint counts what the evals plugin finds', () => {
+  const spec = readUtf8(path.join(repoRoot, 'commands', 'spec.md'));
+  assert.ok(
+    spec.includes('node ".awos/scripts/pending-fixes.mjs"'),
+    '/awos:spec must run the hint script the installer copies to .awos/scripts/'
+  );
+  assert.ok(
+    /The line asks nothing and needs no answer; when the script prints nothing, is missing, or fails, say nothing about it/.test(
+      spec
+    ),
+    '/awos:spec must treat the hint as one non-blocking line: no question, and silence when there is nothing to print'
+  );
+  const hintFile = path.join(repoRoot, 'scripts', 'pending-fixes.mjs');
+  assert.ok(
+    fs.existsSync(hintFile),
+    'scripts/pending-fixes.mjs must exist — the installer copies scripts/ to .awos/scripts/'
+  );
+  const hint = readUtf8(hintFile);
+  assert.ok(
+    !/from ['"](?!node:)/.test(hint),
+    'pending-fixes.mjs must import only node: built-ins — core scripts ship with no dependencies'
+  );
+  assert.ok(
+    hint.includes("'context/evals/state.json'"),
+    'pending-fixes.mjs must read the triage point the evals plugin records in context/evals/state.json'
+  );
+  // The hint and the plugin's `find` must agree on what a fix is, or the
+  // count the spec report gives does not match the table triage shows.
+  const evalsSrc = readUtf8(
+    path.join(repoRoot, 'plugins', 'evals', 'scripts', 'evals.mjs')
+  );
+  const literal = (src, name) => {
+    const m = src.match(new RegExp(`const ${name} =([\\s\\S]*?);\\n`));
+    return m ? m[1].replace(/\s+/g, ' ').trim() : null;
+  };
+  for (const name of ['FIX', 'TOOLING', 'EXCLUDE']) {
+    assert.ok(literal(hint, name), `pending-fixes.mjs must define ${name}`);
+    assert.equal(
+      literal(hint, name),
+      literal(evalsSrc, name),
+      `${name} must be the same in scripts/pending-fixes.mjs and plugins/evals/scripts/evals.mjs — change both together`
+    );
+  }
 });
 
 test('commands/spec.md keeps the research-backed spec contracts (fan-out, unattended handling, verification, render)', () => {

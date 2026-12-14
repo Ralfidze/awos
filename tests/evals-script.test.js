@@ -763,6 +763,91 @@ test('a spec delivered in increments starts from before the amendment the bug ca
   );
 });
 
+test('lesson adds the rule of a kept case to the file the spec commands read; mark records the triage', () => {
+  const file = path.join(repo, 'context', 'product', 'lessons.md');
+  fs.rmSync(file, { force: true });
+  const r = evals('lesson', '--case', 'proj-11');
+  assert.equal(r.status, 0, `lesson must write the rule: ${r.err}`);
+  let text = fs.readFileSync(file, 'utf8');
+  const functional = text
+    .split('## Functional spec')[1]
+    .split('## Technical spec')[0];
+  assert.ok(
+    functional.includes(
+      '- A text built from user data has a criterion for the empty value. (case: proj-11)'
+    ),
+    'a business case puts its rule under "Functional spec", the section /awos:spec reads, with the case id'
+  );
+  assert.ok(
+    !text.includes('PROJ-11'),
+    'the rule line never names the fix ticket: setup would scrub the line'
+  );
+
+  evals('lesson', '--case', 'proj-11');
+  text = fs.readFileSync(file, 'utf8');
+  assert.equal(
+    text.split('(case: proj-11)').length - 1,
+    1,
+    'adding the rule of the same case twice keeps one line'
+  );
+
+  evals(
+    'keep',
+    '--fix',
+    sha.fixExport,
+    '--class',
+    'technical',
+    '--id',
+    'rounding',
+    '--force',
+    '--question',
+    'Does the technical spec say how the total is rounded?',
+    '--lesson',
+    'A computed amount names its rounding.'
+  );
+  assert.equal(
+    evals('lesson', '--case', 'rounding').status,
+    0,
+    'lesson must accept a technical case'
+  );
+  text = fs.readFileSync(file, 'utf8');
+  assert.ok(
+    text
+      .split('## Technical spec')[1]
+      .includes('- A computed amount names its rounding. (case: rounding)'),
+    'a technical case puts its rule under "Technical spec", the section /awos:tech reads'
+  );
+  assert.ok(
+    text
+      .split('## Functional spec')[1]
+      .split('## Technical spec')[0]
+      .includes('(case: proj-11)'),
+    'adding a technical rule leaves the functional rules in place'
+  );
+
+  assert.equal(
+    evals('lesson', '--case', 'infra').status,
+    2,
+    'an infrastructure case has no rule for a spec'
+  );
+  assert.equal(
+    evals('lesson', '--case', 'no-input').status,
+    2,
+    'a case with no lesson text is refused'
+  );
+
+  const m = evals('mark');
+  assert.equal(m.status, 0, `mark must record the triage: ${m.err}`);
+  const state = JSON.parse(
+    fs.readFileSync(path.join(repo, 'context', 'evals', 'state.json'), 'utf8')
+  );
+  assert.equal(
+    state.triagedThrough,
+    sha.fixHeader,
+    'mark records the tip of the default branch as the last triaged commit'
+  );
+});
+
 // ---- answer / score / list -----------------------------------------------------
 test('answer writes the spec before and after the fix', () => {
   const out = path.join(tmp, 'answer');
