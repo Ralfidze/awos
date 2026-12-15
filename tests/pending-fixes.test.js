@@ -129,6 +129,50 @@ test('pending-fixes starts at the last triage and is silent when nothing is new'
   );
 });
 
+test('pending-fixes keeps counting the candidates the last triage left undecided', () => {
+  const { repo, write, commit } = makeRepo('undecided');
+  write('context/spec/001-a/functional-spec.md', '# A\n');
+  write('src/a.js', 'export const a = 1;\n');
+  commit('feat: a');
+  write('src/a.js', 'export const a = 2;\n');
+  const kept = commit('fix: a is two');
+  write('src/a.js', 'export const a = 3;\n');
+  const dropped = commit('fix: a is three');
+  write('src/a.js', 'export const a = 4;\n');
+  const open = commit('fix: a is four');
+  write(
+    'context/evals/state.json',
+    JSON.stringify({
+      triagedThrough: open,
+      date: '2026-02-04',
+      undecided: [kept, dropped, open],
+    })
+  );
+  commit('chore: triage record');
+
+  assert.equal(
+    hint(repo).out,
+    '3 candidates that the last triage (2026-02-04) found are still undecided. /evals:triage (the evals plugin) shows which of them repaired code that a spec produced.',
+    'a triage that stopped early leaves its undecided candidates in the line, so the rest of the table is not hidden by the triage point'
+  );
+
+  write(
+    'context/evals/cases/a-two/case.json',
+    JSON.stringify({ id: 'a-two', fix: kept })
+  );
+  write(
+    'context/evals/dropped.json',
+    JSON.stringify([{ fix: dropped, reason: 'cosmetic' }])
+  );
+  write('src/a.js', 'export const a = 5;\n');
+  commit('fix: a is five');
+  assert.equal(
+    hint(repo).out,
+    '1 fix landed on main since the last triage (2026-02-04), and 1 candidate it found is still undecided. /evals:triage (the evals plugin) shows which of them repaired code that a spec produced.',
+    'a candidate decided later — a case.json names its fix, or dropped.json does — leaves the count; a new fix joins it'
+  );
+});
+
 test('pending-fixes is silent outside a project it can read', () => {
   const noGit = path.join(tmp, 'no-git');
   fs.mkdirSync(noGit);

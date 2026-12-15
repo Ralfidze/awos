@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // One line for the /awos:spec report: how many fixes landed on the default
-// branch since the project last triaged its fixes. It is a count, not a
-// judgment: /evals:triage (the evals plugin) blames each fix and shows which
-// of them repaired code that a spec produced.
+// branch since the project last triaged its fixes, and how many candidates
+// that triage left undecided. It is a count, not a judgment: /evals:triage
+// (the evals plugin) blames each fix and shows which of them repaired code
+// that a spec produced.
 //
 // Prints nothing when there is nothing to say (no git, no context/spec, no
-// fix since the last triage). Never fails the caller: every error ends in a
+// fix since the last triage and no candidate it left undecided). Never fails the caller: every error ends in a
 // silent exit 0.
 //
 // Usage: node pending-fixes.mjs [<repo>]
@@ -124,13 +125,47 @@ function main() {
     if (/^Revert /.test(title) || TOOLING.test(title)) continue;
     if (FIX.test(`${title} ${from}`)) n++;
   }
-  if (!n) return;
-  const since = mark
-    ? `since the last triage${state.date ? ` (${state.date})` : ''}`
-    : 'since the first spec, and none has been triaged';
+
+  // Candidates the last triage found and left undecided stay in the count
+  // until a case or a drop records them.
+  const left = mark ? undecided(repo, state) : 0;
+  if (!n && !left) return;
+  const when = state?.date ? ` (${state.date})` : '';
+  const fixes = `${n} ${n === 1 ? 'fix' : 'fixes'} landed on ${branch}`;
+  const open = `${left} ${left === 1 ? 'candidate' : 'candidates'}`;
+  const line = !mark
+    ? `${fixes} since the first spec, and none has been triaged.`
+    : !left
+      ? `${fixes} since the last triage${when}.`
+      : !n
+        ? `${open} that the last triage${when} found ${left === 1 ? 'is' : 'are'} still undecided.`
+        : `${fixes} since the last triage${when}, and ${open} it found ${left === 1 ? 'is' : 'are'} still undecided.`;
   process.stdout.write(
-    `${n} ${n === 1 ? 'fix' : 'fixes'} landed on ${branch} ${since}. /evals:triage (the evals plugin) shows which of them repaired code that a spec produced.\n`
+    `${line} /evals:triage (the evals plugin) shows which of them repaired code that a spec produced.\n`
   );
+}
+
+// The `undecided` fixes of state.json that no case and no drop records yet.
+function undecided(repo, state) {
+  const list = Array.isArray(state.undecided) ? state.undecided : [];
+  if (!list.length) return 0;
+  const root = path.join(repo, 'context/evals');
+  const read = (f) => {
+    try {
+      return JSON.parse(fs.readFileSync(f, 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+  const decided = new Set();
+  const cases = path.join(root, 'cases');
+  for (const id of fs.existsSync(cases) ? fs.readdirSync(cases) : []) {
+    const c = read(path.join(cases, id, 'case.json'));
+    if (c?.fix) decided.add(c.fix);
+  }
+  for (const d of read(path.join(root, 'dropped.json')) || [])
+    if (d?.fix) decided.add(d.fix);
+  return list.filter((f) => !decided.has(f)).length;
 }
 
 try {

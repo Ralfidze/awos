@@ -21,7 +21,7 @@ The eval ends at the generated document. It never runs `/awos:implement`, `/awos
 /evals:run results                 # all cases with their recorded rates
 ```
 
-A team does not have to remember to do this. `/awos:spec` ends its report with one line when fixes were merged since the last triage, and the rule a kept case leaves goes into `context/product/lessons.md`, which `/awos:spec` and `/awos:tech` read before they draft. The person who writes the next spec needs to know nothing about the plugin.
+A team does not have to remember to do this. `/awos:spec` ends its report with one line when fixes were merged since the last triage or the last triage left candidates undecided, and the rule a kept case leaves goes into `context/product/lessons.md`, which `/awos:spec` and `/awos:tech` read before they draft. The person who writes the next spec needs to know nothing about the plugin.
 
 ## Terms
 
@@ -37,7 +37,7 @@ A team does not have to remember to do this. `/awos:spec` ends its report with o
 ## How it works
 
 1. **Find.** For every fix on the first-parent line of the default branch (a title or branch name that says fix, bugfix, hotfix or regression), the script blames the lines the fix changed, in the state before the fix, and gets the commits that wrote them. Each such origin commit is mapped to a spec in one of two ways. When the spec directory has a `run.md` (written by `/better:implement`), its `Committed:` lines are the exact list of the spec's commits, and nothing else links to that spec. Otherwise the origin commit links to the spec directories it changed, or to the one whose name holds its ticket key. A fix is a candidate when a linked origin wrote at least 20% of the repaired lines, is not test-only, and is at most 30 days older than the fix.
-2. **Triage.** `/evals:triage` shows one candidate at a time: the bug, what the spec said before the fix, what the fix added to the spec. The user chooses a class. A **business** case lacked a criterion in the functional spec; a **technical** case lacked a fact in the technical spec; an **infrastructure** case is recorded and never run; everything else is dropped with a reason. A kept case gets one yes-or-no question about the regenerated document, one general rule (the lesson) and, for a business case, the original request as the team received it. The user chooses where the lesson goes: into the lessons file now, so the next spec reads it, or into the case only, until an eval run has passed with it. At the end of the session `mark` records how far the triage reached.
+2. **Triage.** `/evals:triage` shows one candidate at a time: the bug, what the spec said before the fix, what the fix added to the spec. The user chooses a class. A **business** case lacked a criterion in the functional spec; a **technical** case lacked a fact in the technical spec; an **infrastructure** case is recorded and never run; everything else is dropped with a reason. A kept case gets one yes-or-no question about the regenerated document, one general rule (the lesson) and, for a business case, the original request as the team received it. The user chooses where the lesson goes: into the lessons file now, so the next spec reads it, or into the case only, until an eval run has passed with it. At the end of the session `mark` records how far the triage reached and which candidates it left undecided, so a session can stop after any card.
 3. **Calibrate.** When the fix also changed the spec, that change is the answer key. The grader must answer no on the spec before the fix and yes on the spec after it; otherwise the question is reworded.
 4. **Run.** `setup` builds a standalone tree from the base commit: no git history, no implementation of the buggy change, and no spec, or for an amended spec its earlier version. For a technical case the functional spec is there, as it was when that version of the technical spec was written, and the technical spec is absent. The tree gets the AWOS installed in the working tree (`.awos/`, `.claude/commands/awos/`, `.claude/agents/awos/`) in place of the one the project had at the base commit, so today's commands run on the old code; `--base-awos` keeps the old one. `--with <path>` copies the context fix from the working tree and removes every line that names the bug's ticket. The case's command (`/awos:spec <original request>` or `/awos:tech <spec>`) runs in the tree with `AWOS_UNATTENDED` set.
 5. **Grade and score.** The grader gets the generated document and the question, nothing else. `score` counts a pass only when the grader's quote is found in the document, leaves out a run whose output names the bug's ticket, and records the rate next to the case.
@@ -54,7 +54,7 @@ node plugins/evals/scripts/evals.mjs card <fix sha>
 node plugins/evals/scripts/evals.mjs keep --fix <sha> --class business --question "…" --input-file request.txt
 node plugins/evals/scripts/evals.mjs drop --fix <sha> --reason "…"
 node plugins/evals/scripts/evals.mjs lesson --case <id>
-node plugins/evals/scripts/evals.mjs mark
+node plugins/evals/scripts/evals.mjs mark --json candidates.json
 node plugins/evals/scripts/evals.mjs setup --case <id> --dir ../project-evals/<id>/after-1 --with context/product/lessons.md
 node plugins/evals/scripts/evals.mjs answer --case <id> --out /tmp/<id>
 node plugins/evals/scripts/evals.mjs generated --case <id> --dir <tree>
@@ -69,7 +69,7 @@ node plugins/evals/scripts/evals.mjs list
 - `context/evals/cases/<id>/case.json` — the case: class, spec, fix and origin commits, base commit, command, input, question, lesson, answer-key paths, ticket keys to scrub.
 - `context/evals/cases/<id>/results.json` — the last recorded rate before and after the context fix.
 - `context/evals/dropped.json` — the dropped candidates with their reasons, so `find` does not offer them again.
-- `context/evals/state.json` — the commit the last triage reached. The hint in `/awos:spec` counts the fixes after it.
+- `context/evals/state.json` — the commit the last triage reached and the candidates it left undecided. The hint in `/awos:spec` counts the fixes after that commit and the undecided candidates that no case or drop records yet.
 - `context/product/lessons.md` — the rules, each with its case id. The file can also be edited by hand.
 
 Trees, prompt files, verdicts and logs live outside the repository, next to each tree.

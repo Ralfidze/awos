@@ -101,12 +101,12 @@ Then go to the next candidate, or to Step 6 when the user chose to stop or no `n
 
 ## Step 6: Report
 
-When this session went through the candidates table (not a single fix sha) and the user decided at least one candidate, record how far the triage reached:
+When this session went through the candidates table (not a single fix sha) and the user decided at least one candidate, record how far the triage reached, with the JSON from Step 2:
 
 ```sh
-node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" mark
+node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" mark --json <scratchpad>/candidates.json
 ```
 
-`/awos:spec` ends its report with the number of fixes merged after that point, which is how the next person learns there is something to triage. Candidates left undecided stay `new` in the table.
+`mark` records the commit `find` scanned up to and the candidates still `new`. `/awos:spec` ends its report with the number of fixes merged after that commit plus the candidates still undecided, which is how the next person learns there is something to triage. A session that stops early therefore hides nothing: the undecided candidates stay `new` in the table and stay in the count until a case or a drop records them.
 
 Run `node "${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs" list` and show its table. Then, in a few lines: how many candidates were kept, dropped, and left undecided in this session; which rules went into `context/product/lessons.md`; which kept cases still need an input; and the next step for one case, `/evals:run <case id> calibrate`. The case files, `context/evals/state.json` and the lessons file are changes in the working tree; committing them is the user's call.

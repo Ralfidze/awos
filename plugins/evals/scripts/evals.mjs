@@ -6,7 +6,7 @@
 //   card       everything git knows about one candidate
 //   keep|drop  record the user's triage decision (case.json / dropped.json)
 //   lesson     add a kept case's rule to context/product/lessons.md
-//   mark       record that the fixes up to the branch tip were triaged
+//   mark       record how far the triage reached and what it left undecided
 //   list       the kept cases with their recorded results
 //   setup      a standalone tree at the commit before the spec was written
 //   answer     the spec before and after the fix, to calibrate the question
@@ -32,7 +32,7 @@ const USAGE = `Usage: evals.mjs <verb> [options]
             --question <text> [--input ...] [--id <id>]
   drop      --fix <sha> --reason <text>
   lesson    --case <id>
-  mark
+  mark      [--json <find output>]
   list
   setup     --case <id> --dir <new dir> [--with <path>]... [--base-awos]
   answer    --case <id> --out <dir>
@@ -492,7 +492,7 @@ function scan(ctx, o) {
     .git(
       'log',
       '--first-parent',
-      ctx.branch,
+      o.tip || ctx.branch,
       `--since=${/^\d{4}-\d{2}-\d{2}$/.test(since) ? `${since} 00:00:00` : since}`,
       '--format=%H%x1f%ct%x1f%cs%x1f%s%x1f%b%x1e'
     )
@@ -568,21 +568,32 @@ const cell = (s) => String(s).replace(/\|/g, '\\|');
 const pct = (x) => `${Math.round(100 * x)}%`;
 
 // ---- find -----------------------------------------------------------------------
-function cmdFind(o) {
-  const ctx = open(o);
-  if (!ctx.specDirs.length)
-    die(
-      `no ${SPEC_ROOT}/ directory on ${ctx.branch}: there is no spec to link a fix to`
-    );
-  const s = scan(ctx, o);
+// The triage decision on each fix: `kept: <case id>`, `dropped` or `new`.
+function decisions(ctx) {
   const kept = new Map(
     loadCases(ctx)
       .filter((c) => c.fix)
       .map((c) => [c.fix, c.id])
   );
-  const dropped = new Map(
-    readJson(droppedFile(ctx), []).map((d) => [d.fix, d.reason])
-  );
+  const dropped = new Set(readJson(droppedFile(ctx), []).map((d) => d.fix));
+  return (sha) =>
+    kept.has(sha)
+      ? `kept: ${kept.get(sha)}`
+      : dropped.has(sha)
+        ? 'dropped'
+        : 'new';
+}
+
+function triage(ctx, o) {
+  if (!ctx.specDirs.length)
+    die(
+      `no ${SPEC_ROOT}/ directory on ${ctx.branch}: there is no spec to link a fix to`
+    );
+  // The tip is read before the scan, so a fix merged during it is left to
+  // the next triage rather than marked as offered.
+  const tip = ctx.git('rev-parse', `${ctx.branch}^{commit}`).trim();
+  const s = scan(ctx, { ...o, tip });
+  const statusOf = decisions(ctx);
   const product = s.fixes.filter((r) => !r.tooling);
   const candidates = product
     .filter((r) => r.links.length)
@@ -593,11 +604,7 @@ function cmdFind(o) {
       keys: r.keys,
       links: r.links,
       sameFiles: r.sameFiles,
-      status: kept.has(r.sha)
-        ? `kept: ${kept.get(r.sha)}`
-        : dropped.has(r.sha)
-          ? 'dropped'
-          : 'new',
+      status: statusOf(r.sha),
     }))
     .sort(
       (a, b) =>
@@ -607,6 +614,12 @@ function cmdFind(o) {
         b.links[0].share - a.links[0].share ||
         a.links[0].days - b.links[0].days
     );
+  return { tip, s, product, candidates };
+}
+
+function cmdFind(o) {
+  const ctx = open(o);
+  const { tip, s, product, candidates } = triage(ctx, o);
   const openItems = [...ctx.runMd.specs].flatMap(([spec, e]) =>
     e.open.map((text) => ({ spec, text }))
   );
@@ -622,6 +635,7 @@ function cmdFind(o) {
   const summary = {
     repo: path.basename(ctx.repo),
     branch: ctx.branch,
+    tip,
     since: s.since,
     until: s.commits[0]?.date || s.since,
     horizon: s.horizon,
@@ -1051,19 +1065,35 @@ function cmdLesson(o) {
   );
 }
 
+// The triage point: the fixes up to `triagedThrough` were offered, and the
+// candidates among them still `new` are listed, so the /awos:spec hint keeps
+// counting them until they are decided. A session that stops early therefore
+// does not hide the rest of the table.
 function cmdMark(o) {
   const ctx = open(o);
-  const tip = ctx
-    .tryGit('rev-parse', '--verify', '-q', `${ctx.branch}^{commit}`)
-    .trim();
-  if (!tip) die(`no branch ${ctx.branch}`);
+  let tip, fixes;
+  if (o.json) {
+    const found = readJson(path.resolve(o.json), null);
+    if (!found?.summary?.tip)
+      die(`${o.json} is not the --json output of find: run find again`);
+    tip = found.summary.tip;
+    fixes = found.candidates.map((c) => c.fix);
+  } else {
+    const t = triage(ctx, o);
+    tip = t.tip;
+    fixes = t.candidates.map((c) => c.fix);
+  }
+  // Decisions made after find are read now, not from the JSON.
+  const statusOf = decisions(ctx);
+  const undecided = fixes.filter((f) => statusOf(f) === 'new');
   const file = path.join(ctx.repo, EVALS_ROOT, 'state.json');
   writeJson(file, {
     triagedThrough: tip,
     date: new Date().toISOString().slice(0, 10),
+    undecided,
   });
   process.stdout.write(
-    `Recorded in ${path.relative(ctx.repo, file)}: fixes up to ${short(tip)} on ${ctx.branch} were offered for triage\n`
+    `Recorded in ${path.relative(ctx.repo, file)}: fixes up to ${short(tip)} on ${ctx.branch} were offered for triage. ${undecided.length} ${undecided.length === 1 ? 'candidate is' : 'candidates are'} still undecided and stay in the /awos:spec count.\n`
   );
 }
 
