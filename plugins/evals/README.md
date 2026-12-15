@@ -1,8 +1,34 @@
 # evals
 
-Turns a project's own post-release bugs into evals of its specs. A spec can miss an acceptance criterion; the bug is found after release and the code is fixed, but the context that produced the spec stays the same, so the next spec can repeat the bug. This plugin finds those bugs in the git history, lets a person decide which of them are worth keeping, and then checks a context fix the only way that proves it: the spec is generated again from the tree as it was before the spec existed, and a blind grader says whether the gap is still there.
+Turns a project's own post-release bugs into rules for its next specs, and proves that a rule works.
+
+A spec can miss an acceptance criterion. The bug is found after release and the code is fixed, but the context that produced the spec stays the same, so the next spec can repeat the gap. This plugin finds those bugs in the git history, lets a person decide which of them a spec should have prevented, and writes one rule per bug into `context/product/lessons.md`, which `/awos:spec` and `/awos:tech` read before they draft. To prove a rule, it generates the spec again from the tree as it was before the spec existed, once without the rule and once with it, and a blind grader says whether the gap is still there.
 
 The eval ends at the generated document. It never runs `/awos:implement`, `/awos:verify` or `/better:implement`.
+
+## Where it fits in AWOS
+
+```
+/awos:spec → /awos:tech → /awos:tasks → /awos:implement → /awos:verify → release
+                                                                            │
+     ┌──────────────────────────────────────────────────────────────────────┘
+     ▼
+ a bug is fixed on main ──► /awos:spec report: "N fixes since the last triage"
+                                              │
+                                              ▼
+                     /evals:triage ──► one rule in context/product/lessons.md
+                          │                            │
+                          ▼                            ▼
+                     /evals:run (optional)      the next /awos:spec and
+                     proves the rule            /awos:tech read the rule
+```
+
+Two roles use it, and only one of them needs to know about the plugin:
+
+| Who                                | Does                                                                          | Sees                                                                                                                                                                                        |
+| ---------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Whoever writes specs               | Runs `/awos:spec` and `/awos:tech` as usual.                                  | A rule that applies to the feature shows up in the spec as a criterion or a `[NEEDS CLARIFICATION]` question. The last line of the `/awos:spec` report counts the fixes waiting for triage. |
+| Whoever owns spec quality (a lead) | Runs `/evals:triage` now and then, and `/evals:run` for a rule worth proving. | The candidates, one card at a time, and the pass rate of each case.                                                                                                                         |
 
 ## Install
 
@@ -10,18 +36,74 @@ The eval ends at the generated document. It never runs `/awos:implement`, `/awos
 /plugin install evals@awos-marketplace
 ```
 
-## Use
+The AWOS installer registers the marketplace but does not install this plugin. The hint at the end of `/awos:spec` ships with AWOS itself (`.awos/scripts/pending-fixes.mjs`), so a project sees the count before it installs the plugin.
+
+Needs `node` and `git` on PATH. `/evals:run` also needs the `claude` CLI to generate specs headless.
+
+## How to use it
+
+### 1. Notice the count
+
+Run `/awos:spec` as usual. When fixes of product code were merged since the last triage, the report ends with one line, for example:
 
 ```
-/evals:triage                      # find candidates, decide one at a time
-/evals:triage <fix sha>            # triage one commit
-/evals:run <case> calibrate        # check the question on the spec before and after the fix
-/evals:run <case> before           # three runs without the context fix: the case must fail
+12 fixes landed on main since the last triage (2026-12-15). /evals:triage (the evals plugin) shows which of them repaired code that a spec produced.
+```
+
+The line asks nothing and blocks nothing. On a project that has never been triaged it counts every fix since the first spec, so the first triage is the longest one.
+
+### 2. Triage: `/evals:triage`
+
+The skill reads the git history and lists the **candidates**: fixes that changed code a spec's commit wrote shortly before. Most fixes are not candidates (typos, tooling, code that no spec produced), so the list is much shorter than the count. Candidates whose fix also changed the spec come first: the fix already shows what the spec should have said.
+
+For each candidate the skill shows a card: the bug, what the spec said about it before the fix, what the fix added to the spec, and its own reading. You choose one of four answers:
+
+| Answer             | Means                                                                  | Records                                                |
+| ------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------ |
+| **Business case**  | The functional spec lacked a criterion a person could have named.      | A case, a yes-or-no question, a rule for `/awos:spec`. |
+| **Technical case** | The functional spec was right; the technical spec did not know a fact. | A case, a yes-or-no question, a rule for `/awos:tech`. |
+| **Infrastructure** | The cause was the environment: deployment, configuration, an outage.   | A case that never runs.                                |
+| **Drop**           | Not a spec's fault: an implementation bug, a wrong link, a refactor.   | The reason, so the candidate is not offered again.     |
+
+For a business case the skill also asks for the **original request**: the ticket text or message that asked for the feature, as the team first received it. Paste it; later clarifications stay out, because they already contain the answer. The eval runs `/awos:spec` with this text.
+
+For a kept case you also choose where the rule goes: **into the lessons file now** (the next spec reads it), or **into the case only** (until `/evals:run` has proven it).
+
+You can stop after any card. Decisions are saved, undecided candidates stay first in the list next time, and the count in `/awos:spec` keeps them until they are decided.
+
+At the end, commit what the session wrote: `context/evals/` and `context/product/lessons.md`. Committing is your call; the skill does not commit.
+
+### 3. Prove a rule (optional): `/evals:run <case>`
+
+A rule in the lessons file works from the next spec on. `/evals:run` tells you whether it actually changes the spec, or is only one more line in a file. Run the modes in this order:
+
+```
+/evals:run <case> calibrate        # check the question: "no" on the spec before the fix, "yes" after it
+/evals:run <case> before           # three runs without the rule: the case must fail in every run
 /evals:run <case> after --with context/product/lessons.md
+                                   # three runs with the rule: the case should pass in every run
 /evals:run results                 # all cases with their recorded rates
 ```
 
-A team does not have to remember to do this. `/awos:spec` ends its report with one line when fixes were merged since the last triage or the last triage left candidates undecided, and the rule a kept case leaves goes into `context/product/lessons.md`, which `/awos:spec` and `/awos:tech` read before they draft. The person who writes the next spec needs to know nothing about the plugin.
+Each run builds a copy of the project at the commit before the spec was written, with no git history and the AWOS of your working tree, and runs `/awos:spec <original request>` (or `/awos:tech`) in it, unattended. The skill asks whether to print the commands for your own terminals or run them in the background. A blind grader then reads each generated spec and answers the case's question; a "yes" counts only when its quote is found in the document.
+
+How to read the result:
+
+- **Before 0 of 3, after 3 of 3:** the rule closes this gap. Keep it in the lessons file.
+- **Before, some run passes:** the case does not discriminate. Tighten the question with `calibrate`, or drop the case.
+- **After, mixed or failing:** the rule does not reach the spec reliably. Make it more specific, or put the fact where the spec command reads it.
+
+Cost, measured on one business case with Sonnet 5.5: 6–7 minutes and about 3 USD per run, so about 17 USD for three runs a side. The skill prints the command that removes the run trees when you are done.
+
+### Example
+
+A request asked for a switch that mutes notifications about a freelancer. The spec muted the notifications of every assignment; the team meant only the planned ones, not the committed ones, and a fix after release narrowed it. At triage this became a business case with the question "Does the spec either limit the mute to planned assignments, or ask which assignment states the requester wants muted?" and the rule:
+
+```
+- When a request names an entity that has several states (for example planned and committed), the spec says for each state whether the change covers it, and asks the requester when the request does not say. (case: <id>)
+```
+
+`/evals:run`: before, 0 of 3 specs asked which assignments to mute; after, 3 of 3 asked it as a `[NEEDS CLARIFICATION]` question. The only difference between the two sides was `context/product/lessons.md`.
 
 ## Terms
 
