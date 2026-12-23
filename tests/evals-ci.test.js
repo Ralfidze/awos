@@ -219,8 +219,8 @@ test('ci.mjs proves a rule, drops a non-escape and writes a pull-request body', 
     'a drop proposal is recorded with its reason'
   );
   assert.ok(
-    fs.existsSync(path.join(repo, 'context/evals/state.json')),
-    'a scheduled run moves the triage point (mark)'
+    !fs.existsSync(path.join(repo, 'context/evals/state.json')),
+    'nothing writes a triage point: the case and drop records are what find reads'
   );
 
   const report = fs.readFileSync(path.join(work, 'report.md'), 'utf8');
@@ -262,12 +262,34 @@ test('ci.mjs records a business case without a request and runs nothing for it',
     'the report asks for the request'
   );
   assert.ok(
-    !fs.existsSync(path.join(repo, 'context/evals/state.json')),
-    'a run on named fixes does not move the triage point'
-  );
-  assert.ok(
     !fs.existsSync(path.join(repo, 'context/product/lessons.md')),
     'no rule is written without a proof'
+  );
+
+  // A person fills the request; --case runs the kept case from there.
+  const caseFile = path.join(repo, 'context/evals/cases/proj-11/case.json');
+  const theCase = readJson(caseFile);
+  fs.writeFileSync(
+    caseFile,
+    JSON.stringify({ ...theCase, input: 'Greet the user by name.' }, null, 2)
+  );
+  const again = runCi(
+    repo,
+    '--work',
+    path.join(tmp, 'noinput', 'again'),
+    '--case',
+    'proj-11'
+  );
+  assert.equal(again.status, 0, again.err);
+  assert.match(
+    fs.readFileSync(path.join(tmp, 'noinput', 'again', 'report.md'), 'utf8'),
+    /\| rule added \| 0 of 2 \| 2 of 2 \|/,
+    '--case proves the rule of a case whose input was filled after the first run'
+  );
+  assert.match(
+    read(repo, 'context/product/lessons.md'),
+    /\(case: proj-11\)/,
+    'the proven rule reaches the lessons file'
   );
 });
 

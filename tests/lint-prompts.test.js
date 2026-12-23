@@ -2565,47 +2565,34 @@ test(`evals plugin.json version matches its marketplace entry and equals ${EXPEC
   );
 });
 
-test('evals skills, grader and script are wired together', () => {
-  // Two skills (/evals:triage, /evals:run) drive one bundled script through
-  // ${CLAUDE_PLUGIN_ROOT}, the only path that resolves once the plugin is
-  // installed. The contracts below are the ones a rewrite is most likely to
-  // lose: triage is the user's decision, the eval stops at the generated
-  // document, and the grader is blind.
+test('evals orchestrator, script and grader are wired together', () => {
+  // ci.mjs drives the deterministic verbs of evals.mjs and three model steps
+  // through `claude -p`, with no person in the loop. The contracts below are
+  // the ones a rewrite is most likely to lose: the eval stops at the generated
+  // document, the grader is blind, a spec run keeps the permission flags
+  // setup printed, and a rule reaches the lessons file only after its proof.
   const evalsRoot = path.join(repoRoot, 'plugins', 'evals');
-  const scriptFile = path.join(evalsRoot, 'scripts', 'evals.mjs');
-  assert.ok(
-    fs.existsSync(scriptFile),
-    'plugins/evals/scripts/evals.mjs must exist'
-  );
-  const src = readUtf8(scriptFile);
-  assert.ok(
-    !/from ['"](?!node:)/.test(src),
-    'evals.mjs must import only node: built-ins — the plugin ships with no dependencies'
-  );
-
-  const skills = {};
-  for (const name of ['triage', 'run']) {
-    const file = path.join(evalsRoot, 'skills', name, 'SKILL.md');
+  const files = {
+    script: path.join(evalsRoot, 'scripts', 'evals.mjs'),
+    ci: path.join(evalsRoot, 'scripts', 'ci.mjs'),
+    propose: path.join(evalsRoot, 'scripts', 'ci-propose.md'),
+  };
+  for (const [label, file] of Object.entries(files))
     assert.ok(
       fs.existsSync(file),
-      `plugins/evals/skills/${name}/SKILL.md must exist`
+      `plugins/evals ${label} file ${path.relative(repoRoot, file)} must exist`
     );
-    const { data, body } = parse(readUtf8(file));
-    assert.equal(
-      data.name,
-      name,
-      `the skill frontmatter name must be "${name}" so it surfaces as /evals:${name}`
-    );
+  const src = readUtf8(files.script);
+  const ci = readUtf8(files.ci);
+  const propose = readUtf8(files.propose);
+  for (const [label, body] of [
+    ['evals.mjs', src],
+    ['ci.mjs', ci],
+  ])
     assert.ok(
-      body.includes('${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs'),
-      `skills/${name}/SKILL.md must run the bundled script via \${CLAUDE_PLUGIN_ROOT}/scripts/evals.mjs`
+      !/from ['"](?!node:)/.test(body),
+      `${label} must import only node: built-ins — the plugin ships with no dependencies`
     );
-    assert.ok(
-      /AskUserQuestion/.test(body),
-      `skills/${name}/SKILL.md must put its fixed-choice decisions to the user with AskUserQuestion`
-    );
-    skills[name] = body;
-  }
 
   for (const verb of [
     'find',
@@ -2613,83 +2600,64 @@ test('evals skills, grader and script are wired together', () => {
     'keep',
     'drop',
     'lesson',
-    'mark',
-    'list',
-  ]) {
-    assert.ok(
-      new RegExp(`evals\\.mjs" ${verb}\\b`).test(skills.triage),
-      `skills/triage/SKILL.md must call the script's "${verb}" verb`
-    );
-  }
-  for (const verb of ['list', 'answer', 'setup', 'generated', 'score']) {
-    assert.ok(
-      new RegExp(`evals\\.mjs" ${verb}\\b`).test(skills.run),
-      `skills/run/SKILL.md must call the script's "${verb}" verb`
-    );
-  }
-  for (const verb of [
-    'find',
-    'card',
-    'keep',
-    'drop',
-    'lesson',
-    'mark',
-    'list',
     'setup',
     'answer',
     'generated',
     'score',
   ]) {
     assert.ok(
+      new RegExp(`\\[\\s*'${verb}',`).test(ci),
+      `ci.mjs must call the script's "${verb}" verb`
+    );
+    assert.ok(
       new RegExp(`\\b${verb}: cmd`).test(src),
-      `evals.mjs must implement the "${verb}" verb the skills call`
+      `evals.mjs must implement the "${verb}" verb ci.mjs calls`
     );
   }
+  assert.ok(
+    /\blist: cmd/.test(src),
+    'evals.mjs must keep the "list" verb that shows the cases and their rates'
+  );
 
   assert.ok(
-    /kept or dropped only by the user's answer/.test(skills.triage),
-    'skills/triage/SKILL.md must leave every keep and drop to the user — triage is the judgment the workflow collects'
+    !/\/awos:implement|\/awos:verify|\/better:implement/.test(ci),
+    'ci.mjs must end the eval at the generated document — it never runs implement or verify'
   );
   assert.ok(
-    /AWOS_UNATTENDED/.test(skills.triage) &&
-      /record nothing/.test(skills.triage),
-    'skills/triage/SKILL.md must record nothing for an unanswered or unattended triage question'
-  );
-  assert.ok(
-    /Do not write it yourself from the spec or from the fix/.test(
-      skills.triage
-    ),
-    "skills/triage/SKILL.md must take a business case's input from the user, never from the spec or the fix, which carry the answer"
-  );
-  assert.ok(
-    /does not run `\/awos:implement`, `\/awos:verify` or `\/better:implement`/.test(
-      skills.run
-    ),
-    'skills/run/SKILL.md must end the eval at the generated document — it never runs implement or verify'
-  );
-  assert.ok(
-    /subagent_type` `evals:grader`/.test(skills.run) &&
-      /The grader gets the document path and the question, and nothing else/.test(
-        skills.run
+    /'--agent',\s*'evals:grader'/.test(ci) &&
+      ci.includes(
+        '`<docPath>${doc}</docPath>\\n<question>${question}</question>`'
       ),
-    'skills/run/SKILL.md must dispatch evals:grader with only the document path and the question'
+    'ci.mjs must run evals:grader with only the document path and the question'
   );
   assert.ok(
-    !/--dangerously-skip-permissions/.test(skills.run) &&
-      /as `setup` printed it/.test(skills.run) &&
-      /writes no document/.test(skills.run),
-    'skills/run/SKILL.md must run each command with the permission flags setup printed, never with every permission check off: a headless run without them writes no document'
+    !/dangerously-skip-permissions/.test(ci) &&
+      ci.includes('/^Run: (.+)$/m') &&
+      /'--strict-mcp-config'/.test(ci),
+    'ci.mjs must run each spec command with the permission flags setup printed and no MCP server, never with every permission check off'
   );
   assert.ok(
-    /--expect fail --record before/.test(skills.run) &&
-      /--expect pass --record after/.test(skills.run),
-    'skills/run/SKILL.md must score a before run against "fail" and an after run against "pass", and record both'
+    /'--expect',\s*'fail',\s*'--record',\s*'before'/.test(ci) &&
+      /'--expect',\s*'pass',\s*'--record',\s*'after'/.test(ci),
+    'ci.mjs must score a before run against "fail" and an after run against "pass", and record both'
+  );
+  assert.ok(
+    /row\.before\.passed === 0[\s\S]{0,200}evals\(\['lesson', '--case', id\]\)/.test(
+      ci
+    ),
+    'ci.mjs must add a rule to the lessons file only when every run without it failed and every run with it passed'
+  );
+  assert.ok(
+    propose.includes('{{CARD}}') &&
+      propose.includes('{{SPECS}}') &&
+      /Never name a ticket key/.test(propose),
+    'ci-propose.md must take the card and the spec before the fix, and keep ticket keys out of the question and the rule'
   );
 
   const graderFile = path.join(evalsRoot, 'agents', 'grader.md');
   assert.ok(
     fs.existsSync(graderFile),
-    'plugins/evals/agents/grader.md must exist — /evals:run dispatches it as evals:grader'
+    'plugins/evals/agents/grader.md must exist — ci.mjs runs it as evals:grader'
   );
   const grader = parse(readUtf8(graderFile));
   assert.equal(
@@ -2705,6 +2673,10 @@ test('evals skills, grader and script are wired together', () => {
   assert.ok(
     /"pass": (true|false)/.test(grader.body) && /"quote"/.test(grader.body),
     'the grader must reply with the JSON verdict shape the script scores: pass and quote'
+  );
+  assert.ok(
+    !fs.existsSync(path.join(evalsRoot, 'skills')),
+    'the evals plugin has no skills: it runs unattended (decided at the AWOS sync of 2026-12-22)'
   );
 });
 
@@ -2748,51 +2720,6 @@ test('the lessons file has one path and two sections that its writer and its two
       /the file's absence needs no note/.test(spec),
     'commands/spec.md must treat the lessons file as optional: read when present, silent when absent'
   );
-});
-
-test('/awos:spec ends its report with the pending-fixes hint, and the hint counts what the evals plugin finds', () => {
-  const spec = readUtf8(path.join(repoRoot, 'commands', 'spec.md'));
-  assert.ok(
-    spec.includes('node ".awos/scripts/pending-fixes.mjs"'),
-    '/awos:spec must run the hint script the installer copies to .awos/scripts/'
-  );
-  assert.ok(
-    /The line asks nothing and needs no answer; when the script prints nothing, is missing, or fails, say nothing about it/.test(
-      spec
-    ),
-    '/awos:spec must treat the hint as one non-blocking line: no question, and silence when there is nothing to print'
-  );
-  const hintFile = path.join(repoRoot, 'scripts', 'pending-fixes.mjs');
-  assert.ok(
-    fs.existsSync(hintFile),
-    'scripts/pending-fixes.mjs must exist — the installer copies scripts/ to .awos/scripts/'
-  );
-  const hint = readUtf8(hintFile);
-  assert.ok(
-    !/from ['"](?!node:)/.test(hint),
-    'pending-fixes.mjs must import only node: built-ins — core scripts ship with no dependencies'
-  );
-  assert.ok(
-    hint.includes("'context/evals/state.json'"),
-    'pending-fixes.mjs must read the triage point the evals plugin records in context/evals/state.json'
-  );
-  // The hint and the plugin's `find` must agree on what a fix is, or the
-  // count the spec report gives does not match the table triage shows.
-  const evalsSrc = readUtf8(
-    path.join(repoRoot, 'plugins', 'evals', 'scripts', 'evals.mjs')
-  );
-  const literal = (src, name) => {
-    const m = src.match(new RegExp(`const ${name} =([\\s\\S]*?);\\n`));
-    return m ? m[1].replace(/\s+/g, ' ').trim() : null;
-  };
-  for (const name of ['FIX', 'TOOLING', 'EXCLUDE']) {
-    assert.ok(literal(hint, name), `pending-fixes.mjs must define ${name}`);
-    assert.equal(
-      literal(hint, name),
-      literal(evalsSrc, name),
-      `${name} must be the same in scripts/pending-fixes.mjs and plugins/evals/scripts/evals.mjs — change both together`
-    );
-  }
 });
 
 test('commands/spec.md keeps the research-backed spec contracts (fan-out, unattended handling, verification, render)', () => {

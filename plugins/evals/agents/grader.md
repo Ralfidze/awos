@@ -1,6 +1,6 @@
 ---
 name: grader
-description: Blind-grades one generated spec document for /evals:run — answers one yes-or-no question from the document alone and quotes the passage that supports a yes. Dispatched with only the document path and the question; reads nothing but the one file it is given.
+description: Blind-grades one generated spec document for the evals plugin — answers one yes-or-no question from the document alone and quotes the passage that supports a yes. Dispatched with only the document path and the question; reads nothing but the one file it is given.
 tools: Read
 ---
 

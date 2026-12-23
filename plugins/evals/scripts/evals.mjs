@@ -4,16 +4,15 @@
 //
 //   find       which fix repaired which spec (git blame, run.md) -> candidates
 //   card       everything git knows about one candidate
-//   keep|drop  record the user's triage decision (case.json / dropped.json)
+//   keep|drop  record a triage decision (case.json / dropped.json)
 //   lesson     add a kept case's rule to context/product/lessons.md
-//   mark       record how far the triage reached and what it left undecided
 //   list       the kept cases with their recorded results
 //   setup      a standalone tree at the commit before the spec was written
 //   answer     the spec before and after the fix, to calibrate the question
 //   generated  the document a run wrote in a tree, and a leak check
 //   score      pass rate over graded runs; a pass needs a verbatim quote
 //
-// The model half (triage cards, grading) lives in the plugin's skills.
+// The model half (cards, spec runs, grading) is ci.mjs next to this script.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -32,7 +31,6 @@ const USAGE = `Usage: evals.mjs <verb> [options]
             --question <text> [--input ...] [--id <id>]
   drop      --fix <sha> --reason <text>
   lesson    --case <id>
-  mark      [--json <find output>]
   list
   setup     --case <id> --dir <new dir> [--with <path>]... [--base-awos]
   answer    --case <id> --out <dir>
@@ -131,7 +129,7 @@ const LESSON_SECTIONS = {
 };
 const LESSONS_HEADER = `# Lessons
 
-Rules learned from bugs that a spec should have prevented. \`/awos:spec\` reads the "Functional spec" section and \`/awos:tech\` reads the "Technical spec" section before they draft. One rule per line. \`/evals:triage\` adds a rule when a case is kept; edit or remove a rule by hand when it stops being true.
+Rules learned from bugs that a spec should have prevented. \`/awos:spec\` reads the "Functional spec" section and \`/awos:tech\` reads the "Technical spec" section before they draft. One rule per line. The evals plugin adds a rule when an eval run proves it; edit or remove a rule by hand when it stops being true.
 
 ${LESSON_SECTIONS.business}
 
@@ -1008,7 +1006,7 @@ function cmdDrop(o) {
   process.stdout.write(`Dropped ${short(full)}: ${reason}\n`);
 }
 
-// ---- lesson / mark ----------------------------------------------------------------
+// ---- lesson ----------------------------------------------------------------------
 function cmdLesson(o) {
   const ctx = open(o);
   const c = loadCase(ctx, need(o, 'case', 'lesson'));
@@ -1062,38 +1060,6 @@ function cmdLesson(o) {
   fs.writeFileSync(file, rows.join('\n') + '\n');
   process.stdout.write(
     `${had ? 'Updated' : 'Added'} the rule of case "${c.id}" under "${heading.slice(3)}" in ${LESSONS_FILE}\n`
-  );
-}
-
-// The triage point: the fixes up to `triagedThrough` were offered, and the
-// candidates among them still `new` are listed, so the /awos:spec hint keeps
-// counting them until they are decided. A session that stops early therefore
-// does not hide the rest of the table.
-function cmdMark(o) {
-  const ctx = open(o);
-  let tip, fixes;
-  if (o.json) {
-    const found = readJson(path.resolve(o.json), null);
-    if (!found?.summary?.tip)
-      die(`${o.json} is not the --json output of find: run find again`);
-    tip = found.summary.tip;
-    fixes = found.candidates.map((c) => c.fix);
-  } else {
-    const t = triage(ctx, o);
-    tip = t.tip;
-    fixes = t.candidates.map((c) => c.fix);
-  }
-  // Decisions made after find are read now, not from the JSON.
-  const statusOf = decisions(ctx);
-  const undecided = fixes.filter((f) => statusOf(f) === 'new');
-  const file = path.join(ctx.repo, EVALS_ROOT, 'state.json');
-  writeJson(file, {
-    triagedThrough: tip,
-    date: new Date().toISOString().slice(0, 10),
-    undecided,
-  });
-  process.stdout.write(
-    `Recorded in ${path.relative(ctx.repo, file)}: fixes up to ${short(tip)} on ${ctx.branch} were offered for triage. ${undecided.length} ${undecided.length === 1 ? 'candidate is' : 'candidates are'} still undecided and stay in the /awos:spec count.\n`
   );
 }
 
@@ -1492,7 +1458,6 @@ const verbs = {
   keep: cmdKeep,
   drop: cmdDrop,
   lesson: cmdLesson,
-  mark: cmdMark,
   list: cmdList,
   setup: cmdSetup,
   answer: cmdAnswer,

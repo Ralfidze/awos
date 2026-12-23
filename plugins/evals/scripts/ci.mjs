@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Unattended evals (plugins/evals): what /evals:triage and /evals:run do with
-// a person, done by a scheduled job that ends in a pull request. A model
+// Unattended evals (plugins/evals): triage and the proof, done by a scheduled
+// job that ends in a pull request. A model
 // proposes each card, and the proof decides the rule: the spec is generated
 // again without the rule and with it, and a blind grader answers the case's
 // question. A person accepts or rejects the result by merging or closing the
@@ -25,7 +25,8 @@ const USAGE = `Usage: ci.mjs [options]
   --repo <path>          the project (default: current directory)
   --work <dir>           trees, logs and the report (default: ../<repo>-evals/ci-<time>)
   --max-cases <n>        new candidates to take in this run (default 2)
-  --fix <sha>            take this candidate (repeatable); the triage point is not moved
+  --fix <sha>            take this candidate (repeatable)
+  --case <id>            run a kept case again, e.g. after its input was filled (repeatable)
   --runs <n>             runs per side (default 3)
   --model <id>           the model of every spec run (default claude-sonnet-5-5)
   --judge-model <id>     the model that reads cards and grades (default claude-opus-5-5)
@@ -43,7 +44,7 @@ set; without one the case is recorded with an empty input and not run.
 Writes <work>/report.md (a pull-request body) and <work>/summary.json.`;
 
 const BOOL = new Set(['propose-only', 'force', 'help']);
-const MULTI = new Set(['fix']);
+const MULTI = new Set(['fix', 'case']);
 function parseArgs(argv) {
   const o = { _: [] };
   for (const m of MULTI) o[m] = [];
@@ -586,7 +587,8 @@ if (o.fix.length) {
       });
     else pool0.push(c);
   }
-} else pool0 = found.candidates.filter((c) => c.status === 'new');
+} else if (o.case.length) pool0 = [];
+else pool0 = found.candidates.filter((c) => c.status === 'new');
 const chosen = pool0.filter(keyed).slice(0, MAX);
 say(
   `candidates: ${found.summary.candidatesNew} new, ${found.candidates.filter((c) => c.status === 'new' && keyed(c)).length} with an answer key; taking ${chosen.length}`
@@ -674,15 +676,54 @@ for (const c of chosen) {
   }
   if (p.outcome === 'business' && !request) {
     row.outcome = 'needs input';
-    row.note =
-      'no original request found: put it in "input" of the case and run /evals:run';
+    row.note = `no original request found: put it in "input" of the case and run ci.mjs --case ${id}`;
     continue;
   }
   if (request) row.input = request.from;
   await runCase(row, c, link, p);
 }
 
-if (!o.fix.length) evals(['mark', '--json', candFile]);
+for (const id of o.case) {
+  const theCase = readJson(
+    path.join(repo, 'context', 'evals', 'cases', id, 'case.json'),
+    null
+  );
+  const row = {
+    fix: theCase?.fix || '',
+    title: theCase?.title || id,
+    id,
+    outcome: '',
+    note: '',
+  };
+  rows.push(row);
+  if (!theCase) {
+    row.outcome = 'skipped';
+    row.note = `no case "${id}"`;
+    continue;
+  }
+  Object.assign(row, {
+    proposed: theCase.class,
+    question: theCase.question,
+    lesson: theCase.lesson || '',
+  });
+  if (!['business', 'technical'].includes(theCase.class)) {
+    row.outcome = 'recorded';
+    row.note = `${theCase.class}: no eval runs for it`;
+    continue;
+  }
+  if (theCase.class === 'business' && !String(theCase.input || '').trim()) {
+    row.outcome = 'needs input';
+    row.note = `put the original request in "input" of the case and run ci.mjs --case ${id}`;
+    continue;
+  }
+  say(`case ${id}: ${theCase.title}`);
+  await runCase(
+    row,
+    null,
+    { spec: path.basename(theCase.spec) },
+    { outcome: theCase.class }
+  );
+}
 
 // ---- report -------------------------------------------------------------------------
 const usd = (n) => `$${n.toFixed(2)}`;
@@ -695,7 +736,7 @@ const cell = (s) =>
 const lines = [
   `## Evals: what the fixes on \`${found.summary.branch}\` teach the specs`,
   '',
-  `Scanned up to \`${short(found.summary.tip)}\`. ${found.summary.candidatesNew} candidates were not decided; ${chosen.length} were taken in this run${o.fix.length ? ' (named with --fix)' : ` (at most ${MAX})`}. Spec runs: ${RUNS} without the rule and ${RUNS} with it on \`${MODEL}\`; cards and grading on \`${JUDGE}\`.`,
+  `Scanned up to \`${short(found.summary.tip)}\`. ${found.summary.candidatesNew} candidates were not decided; ${chosen.length} were taken in this run${o.fix.length ? ' (named with --fix or --case)' : ` (at most ${MAX})`}. Spec runs: ${RUNS} without the rule and ${RUNS} with it on \`${MODEL}\`; cards and grading on \`${JUDGE}\`.`,
   '',
   '| Fix | Bug | Proposed | Outcome | Without the rule | With the rule | Proposed rule |',
   '|---|---|---|---|---|---|---|',

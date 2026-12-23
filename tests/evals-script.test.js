@@ -806,7 +806,7 @@ test('a spec delivered in increments starts from before the amendment the bug ca
   );
 });
 
-test('lesson adds the rule of a kept case to the file the spec commands read; mark records the triage', () => {
+test('lesson adds the rule of a kept case to the file the spec commands read', () => {
   const file = path.join(repo, 'context', 'product', 'lessons.md');
   fs.rmSync(file, { force: true });
   const r = evals('lesson', '--case', 'proj-11');
@@ -877,49 +877,6 @@ test('lesson adds the rule of a kept case to the file the spec commands read; ma
     evals('lesson', '--case', 'no-input').status,
     2,
     'a case with no lesson text is refused'
-  );
-
-  // Every candidate has a decision by now; undoing the drop of one leaves a
-  // table the user stopped in the middle of.
-  const droppedPath = path.join(repo, 'context', 'evals', 'dropped.json');
-  const droppedBefore = fs.readFileSync(droppedPath, 'utf8');
-  fs.writeFileSync(droppedPath, '[]\n');
-  const found = path.join(tmp, 'before-mark.json');
-  evals('find', '--json', found);
-  const left = JSON.parse(fs.readFileSync(found, 'utf8'))
-    .candidates.filter((c) => c.status === 'new')
-    .map((c) => c.fix);
-  assert.deepEqual(left, [sha.fixTags], 'fixture: one candidate is left new');
-  const statePath = path.join(repo, 'context', 'evals', 'state.json');
-  const m = evals('mark', '--json', found);
-  assert.equal(m.status, 0, `mark must record the triage: ${m.err}`);
-  let state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-  assert.equal(
-    state.triagedThrough,
-    sha.fixHeader,
-    'mark records the tip that find scanned as the last triaged commit'
-  );
-  assert.deepEqual(
-    state.undecided,
-    [sha.fixTags],
-    'mark lists the candidates still new, so the /awos:spec hint keeps counting a table the user stopped in the middle of'
-  );
-
-  evals('drop', '--fix', sha.fixTags, '--reason', 'decided after find');
-  evals('mark', '--json', found);
-  state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-  assert.deepEqual(
-    state.undecided,
-    [],
-    'mark reads the decisions made after find, not the statuses in its JSON'
-  );
-  fs.writeFileSync(droppedPath, droppedBefore);
-
-  assert.equal(evals('mark').status, 0, 'mark without --json runs find itself');
-  assert.equal(
-    evals('mark', '--json', path.join(tmp, 'missing.json')).status,
-    2,
-    'mark refuses a file that is not the output of find'
   );
 });
 
