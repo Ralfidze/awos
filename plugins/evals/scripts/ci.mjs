@@ -1,0 +1,739 @@
+#!/usr/bin/env node
+// Unattended evals (plugins/evals): what /evals:triage and /evals:run do with
+// a person, done by a scheduled job that ends in a pull request. A model
+// proposes each card, and the proof decides the rule: the spec is generated
+// again without the rule and with it, and a blind grader answers the case's
+// question. A person accepts or rejects the result by merging or closing the
+// pull request, so nothing here is final.
+//
+// The deterministic steps are the verbs of evals.mjs, run as a child process.
+// The model steps are `claude -p` calls: the card (ci-propose.md), the spec
+// runs in their trees, and the evals:grader agent. No dependencies.
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const EVALS = path.join(HERE, 'evals.mjs');
+const PLUGIN_DIR = path.dirname(HERE);
+const PROPOSE = path.join(HERE, 'ci-propose.md');
+
+const USAGE = `Usage: ci.mjs [options]
+
+  --repo <path>          the project (default: current directory)
+  --work <dir>           trees, logs and the report (default: ../<repo>-evals/ci-<time>)
+  --max-cases <n>        new candidates to take in this run (default 2)
+  --fix <sha>            take this candidate (repeatable); the triage point is not moved
+  --runs <n>             runs per side (default 3)
+  --model <id>           the model of every spec run (default claude-sonnet-5-5)
+  --judge-model <id>     the model that reads cards and grades (default claude-opus-5-5)
+  --inputs <file.json>   original requests: {"<fix sha, ticket key or spec dir>": "text"}
+  --rejected <file>      fix shas (one per line) whose proposal a person closed: dropped
+  --propose-only         read cards and calibrate; generate no spec
+  --parallel <n>         claude processes at once (default: 2 x runs)
+  --run-timeout <min>    a spec run is stopped after this (default 90)
+  --claude <bin>         the claude CLI (default: $CLAUDE_BIN or claude)
+  --branch <name>, --key-pattern <regex>   passed to evals.mjs
+
+A business case needs the original request. It comes from --inputs, or from
+Jira when JIRA_BASE_URL and JIRA_API_TOKEN (and JIRA_EMAIL for basic auth) are
+set; without one the case is recorded with an empty input and not run.
+Writes <work>/report.md (a pull-request body) and <work>/summary.json.`;
+
+const BOOL = new Set(['propose-only', 'force', 'help']);
+const MULTI = new Set(['fix']);
+function parseArgs(argv) {
+  const o = { _: [] };
+  for (const m of MULTI) o[m] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!a.startsWith('--')) {
+      o._.push(a);
+      continue;
+    }
+    const eq = a.indexOf('=');
+    const k = eq === -1 ? a.slice(2) : a.slice(2, eq);
+    if (BOOL.has(k)) {
+      o[k] = true;
+      continue;
+    }
+    const v = eq === -1 ? argv[++i] : a.slice(eq + 1);
+    if (v === undefined) die(`--${k} needs a value`);
+    if (MULTI.has(k)) o[k].push(v);
+    else o[k] = v;
+  }
+  return o;
+}
+function die(msg) {
+  process.stderr.write(`ci.mjs: ${msg}\n`);
+  process.exit(2);
+}
+const say = (msg) => process.stderr.write(`${msg}\n`);
+const readJson = (file, dflt) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return dflt;
+  }
+};
+const short = (sha) => String(sha || '').slice(0, 10);
+const num = (v, d) => (v === undefined ? d : Number(v));
+
+const o = parseArgs(process.argv.slice(2));
+if (o.help) {
+  process.stdout.write(USAGE + '\n');
+  process.exit(0);
+}
+const repo = fs.realpathSync(path.resolve(o.repo || '.'));
+const MAX = num(o['max-cases'], 2);
+const RUNS = num(o.runs, 3);
+const MODEL = o.model || 'claude-sonnet-5-5';
+const JUDGE = o['judge-model'] || 'claude-opus-5-5';
+const PARALLEL = num(o.parallel, 2 * RUNS);
+const TIMEOUT_MS = num(o['run-timeout'], 90) * 60 * 1000;
+const CLAUDE = o.claude || process.env.CLAUDE_BIN || 'claude';
+const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+const work = path.resolve(
+  o.work ||
+    path.join(path.dirname(repo), `${path.basename(repo)}-evals`, `ci-${stamp}`)
+);
+if (work === repo || work.startsWith(repo + path.sep))
+  die(`--work must be outside the repository: ${work}`);
+fs.mkdirSync(work, { recursive: true });
+const keyRe = new RegExp(
+  o['key-pattern'] || '\\b[A-Z][A-Z0-9]{1,9}-\\d+\\b',
+  'g'
+);
+const keysIn = (s) => [...new Set(String(s || '').match(keyRe) || [])];
+const passOn = [
+  '--repo',
+  repo,
+  ...(o.branch ? ['--branch', o.branch] : []),
+  ...(o['key-pattern'] ? ['--key-pattern', o['key-pattern']] : []),
+];
+
+// ---- evals.mjs and git --------------------------------------------------------
+function evals(args, { allowFail = false } = {}) {
+  const r = spawnSync(process.execPath, [EVALS, ...args, ...passOn], {
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  if (r.status !== 0 && !allowFail)
+    die(
+      `evals ${args[0]} failed (${r.status}): ${(r.stderr || r.stdout).trim()}`
+    );
+  return { status: r.status, out: r.stdout || '', err: r.stderr || '' };
+}
+function git(args, cwd = repo) {
+  const r = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+  });
+  return r.status === 0 ? r.stdout : null;
+}
+
+// ---- claude -p ------------------------------------------------------------------
+const cost = { triage: 0, generation: 0, grading: 0 };
+// One `claude -p` call. Its JSON envelope goes to <out>, stderr to <out>.err.
+function claude(args, { cwd, env, out, timeoutMs, bucket }) {
+  return new Promise((resolve) => {
+    const fdOut = fs.openSync(out, 'w');
+    const fdErr = fs.openSync(`${out}.err`, 'w');
+    const child = spawn(CLAUDE, [...args, '--output-format', 'json'], {
+      cwd,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', fdOut, fdErr],
+    });
+    let timedOut = false;
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          child.kill('SIGTERM');
+        }, timeoutMs)
+      : null;
+    let finished = false;
+    // A spawn failure can emit both "error" and "close": settle once.
+    const done = (code) => {
+      if (finished) return;
+      finished = true;
+      if (timer) clearTimeout(timer);
+      fs.closeSync(fdOut);
+      fs.closeSync(fdErr);
+      let env = readJson(out, null);
+      if (Array.isArray(env))
+        env = env.find((e) => e?.type === 'result') || null;
+      const usd = Number(env?.total_cost_usd) || 0;
+      cost[bucket] += usd;
+      resolve({
+        code,
+        timedOut,
+        text: typeof env?.result === 'string' ? env.result : '',
+        error: Boolean(env?.is_error) || code !== 0,
+      });
+    };
+    child.on('error', () => done(127));
+    child.on('close', done);
+  });
+}
+// The one JSON object in a model's reply, fenced or not.
+function jsonIn(text) {
+  const a = text.indexOf('{');
+  const b = text.lastIndexOf('}');
+  if (a === -1 || b <= a) return null;
+  try {
+    return JSON.parse(text.slice(a, b + 1));
+  } catch {
+    return null;
+  }
+}
+async function pool(items, limit, fn) {
+  const results = [];
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker)
+  );
+  return results;
+}
+
+// ---- the original request of a business case -------------------------------------
+const inputs = o.inputs ? readJson(path.resolve(o.inputs), null) : {};
+if (inputs === null) die(`${o.inputs} is not a JSON object`);
+function adfText(node) {
+  if (!node) return '';
+  if (typeof node === 'string') return node;
+  if (node.type === 'text') return node.text || '';
+  if (node.type === 'hardBreak') return '\n';
+  const inner = (node.content || []).map(adfText).join('');
+  if (node.type === 'listItem') return `- ${inner.trim()}\n`;
+  if (['bulletList', 'orderedList'].includes(node.type)) return `${inner}\n`;
+  if (['paragraph', 'heading', 'blockquote', 'codeBlock'].includes(node.type))
+    return `${inner}\n\n`;
+  return inner;
+}
+async function jiraInput(key) {
+  const base = process.env.JIRA_BASE_URL;
+  const token = process.env.JIRA_API_TOKEN;
+  if (!base || !token || !key) return null;
+  const user = process.env.JIRA_EMAIL;
+  const auth = user
+    ? `Basic ${Buffer.from(`${user}:${token}`).toString('base64')}`
+    : `Bearer ${token}`;
+  try {
+    const res = await fetch(
+      `${base.replace(/\/$/, '')}/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description`,
+      { headers: { Accept: 'application/json', Authorization: auth } }
+    );
+    if (!res.ok) return null;
+    const f = (await res.json()).fields || {};
+    // The description only: a comment is a clarification that came later.
+    const text = `${f.summary || ''}\n\n${adfText(f.description)}`;
+    return text.replace(/\n{3,}/g, '\n\n').trim() || null;
+  } catch {
+    return null;
+  }
+}
+async function requestFor(c, link, specBefore) {
+  const specKey =
+    keysIn(link.spec)[0] ||
+    keysIn(specBefore.split('\n').slice(0, 30).join('\n'))[0];
+  for (const [k, text] of Object.entries(inputs || {}))
+    if (
+      (k.length >= 7 && c.fix.startsWith(k)) ||
+      k === link.spec ||
+      k === specKey ||
+      (c.keys || []).includes(k)
+    )
+      return { text: String(text), from: `--inputs (${k})` };
+  const jira = await jiraInput(specKey);
+  return jira ? { text: jira, from: `Jira ${specKey}` } : null;
+}
+
+// ---- one case ---------------------------------------------------------------------
+async function propose(c, link) {
+  const card = evals(['card', c.fix]).out;
+  const docs = [];
+  let functionalBefore = '';
+  for (const name of ['functional-spec.md', 'technical-considerations.md']) {
+    const text = git(['show', `${c.fix}^1:context/spec/${link.spec}/${name}`]);
+    if (text === null) continue;
+    if (name === 'functional-spec.md') functionalBefore = text;
+    docs.push(
+      `### ${name}\n\n\`\`\`\`markdown\n${text.slice(0, 80000)}\n\`\`\`\``
+    );
+  }
+  const prompt = fs
+    .readFileSync(PROPOSE, 'utf8')
+    .replace('{{CARD}}', () => card)
+    .replace(
+      '{{SPECS}}',
+      () =>
+        docs.join('\n\n') ||
+        'The spec directory had no document before the fix.'
+    );
+  const dir = path.join(work, 'cards');
+  fs.mkdirSync(dir, { recursive: true });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const r = await claude(
+      ['-p', prompt, '--model', JUDGE, '--tools', '', '--strict-mcp-config'],
+      {
+        cwd: work,
+        out: path.join(dir, `${short(c.fix)}.${attempt}.json`),
+        bucket: 'triage',
+      }
+    );
+    const p = jsonIn(r.text);
+    const ok =
+      p &&
+      ['business', 'technical', 'infrastructure', 'drop'].includes(p.outcome) &&
+      (!['business', 'technical'].includes(p.outcome) ||
+        (String(p.question || '').trim() && String(p.lesson || '').trim()));
+    if (ok) return { ...p, functionalBefore };
+  }
+  return null;
+}
+
+async function grade(doc, question, verdictFile) {
+  const prompt = `<docPath>${doc}</docPath>\n<question>${question}</question>`;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const r = await claude(
+      [
+        '-p',
+        prompt,
+        '--plugin-dir',
+        PLUGIN_DIR,
+        '--agent',
+        'evals:grader',
+        '--tools',
+        'Read',
+        '--allowedTools',
+        'Read',
+        '--strict-mcp-config',
+        '--model',
+        JUDGE,
+      ],
+      { cwd: work, out: `${verdictFile}.raw`, bucket: 'grading' }
+    );
+    const v = jsonIn(r.text);
+    if (v && typeof v.pass === 'boolean') {
+      fs.writeFileSync(verdictFile, JSON.stringify(v) + '\n');
+      return v;
+    }
+  }
+  return null;
+}
+const rate = (out) => {
+  const m = out.match(/Pass rate: (\d+) of (\d+)/);
+  return m
+    ? { passed: Number(m[1]), runs: Number(m[2]) }
+    : { passed: 0, runs: 0 };
+};
+
+// The rule alone, in the file the spec command reads: the proof is about this
+// rule, not about the rules other cases added before it.
+function lessonsWithOnly(id) {
+  const file = path.join(repo, 'context', 'product', 'lessons.md');
+  const had = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+  try {
+    evals(['lesson', '--case', id]);
+    const tag = `(case: ${id})`;
+    return fs
+      .readFileSync(file, 'utf8')
+      .split('\n')
+      .filter((l) => !/^\s*- /.test(l) || l.includes(tag))
+      .join('\n');
+  } finally {
+    if (had === null) fs.rmSync(file, { force: true });
+    else fs.writeFileSync(file, had);
+  }
+}
+const treeGit = [
+  '-c',
+  'user.name=evals',
+  '-c',
+  'user.email=evals@localhost',
+  '-c',
+  'commit.gpgsign=false',
+];
+
+async function runCase(row, c, link, p) {
+  const id = row.id;
+  const caseFile = path.join(
+    repo,
+    'context',
+    'evals',
+    'cases',
+    id,
+    'case.json'
+  );
+  const theCase = readJson(caseFile, {});
+  const dir = path.join(work, id);
+  fs.mkdirSync(dir, { recursive: true });
+
+  // The spec command under test must read the lessons file at all.
+  const cmd = p.outcome === 'technical' ? 'tech' : 'spec';
+  const cmdFile = path.join(repo, '.awos', 'commands', `${cmd}.md`);
+  if (
+    !fs.existsSync(cmdFile) ||
+    !fs.readFileSync(cmdFile, 'utf8').includes('lessons.md')
+  ) {
+    row.outcome = 'not run';
+    row.note = `the installed .awos/commands/${cmd}.md reads no lessons file: update AWOS in the project`;
+    return;
+  }
+
+  // Calibrate: the question must fail on the spec before the fix and pass on it after.
+  const ans = evals([
+    'answer',
+    '--case',
+    id,
+    '--out',
+    path.join(dir, 'calibrate'),
+  ]).out;
+  const before = (ans.match(/^Before the fix[^:]*: (.+)$/m) || [])[1];
+  const after = (ans.match(/^After the fix[^:]*: (.+)$/m) || [])[1];
+  if (!before || !after) {
+    row.outcome = 'not run';
+    row.note =
+      'no answer key for this document: the question cannot be calibrated';
+    return;
+  }
+  await Promise.all([
+    grade(before, theCase.question, `${before}.verdict.json`),
+    grade(after, theCase.question, `${after}.verdict.json`),
+  ]);
+  const failsBefore =
+    evals(['score', '--case', id, '--expect', 'fail', before], {
+      allowFail: true,
+    }).status === 0;
+  const passesAfter =
+    evals(['score', '--case', id, '--expect', 'pass', after], {
+      allowFail: true,
+    }).status === 0;
+  if (!failsBefore || !passesAfter) {
+    row.outcome = 'question not calibrated';
+    row.note = !failsBefore
+      ? 'the spec before the fix already answers yes: the question is too loose'
+      : 'the spec after the fix answers no: the question asks for more than the fix wrote';
+    return;
+  }
+  if (o['propose-only']) {
+    row.outcome = 'calibrated';
+    row.note = 'propose-only: no spec was generated';
+    return;
+  }
+
+  // The trees: the same base, the same AWOS, and only the rule between them.
+  const rule = lessonsWithOnly(id);
+  const trees = [];
+  for (const mode of ['before', 'after'])
+    for (let n = 1; n <= RUNS; n++) {
+      const tree = path.join(dir, `${mode}-${n}`);
+      const out = evals(['setup', '--case', id, '--dir', tree]).out;
+      const promptFile = (out.match(/^Prompt: (.+)$/m) || [])[1];
+      const runLine = (out.match(/^Run: (.+)$/m) || [])[1] || '';
+      const flags =
+        (runLine.split('--strict-mcp-config')[1] || '')
+          .match(/'[^']*'|\S+/g)
+          ?.map((t) => t.replace(/^'(.*)'$/, '$1')) || [];
+      if (mode === 'after') {
+        const file = path.join(tree, 'context', 'product', 'lessons.md');
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, rule);
+        git([...treeGit, 'add', '-A'], tree);
+        git(
+          [...treeGit, 'commit', '-q', '--amend', '--no-edit', '--no-verify'],
+          tree
+        );
+      }
+      trees.push({
+        mode,
+        tree,
+        prompt: fs.readFileSync(promptFile, 'utf8').trim(),
+        flags,
+      });
+    }
+  say(`  ${id}: ${trees.length} spec runs on ${MODEL}`);
+  await pool(trees, PARALLEL, (t) =>
+    claude(
+      ['-p', t.prompt, '--strict-mcp-config', ...t.flags, '--model', MODEL],
+      {
+        cwd: t.tree,
+        env: { AWOS_UNATTENDED: '1' },
+        out: `${t.tree}.log`,
+        timeoutMs: TIMEOUT_MS,
+        bucket: 'generation',
+      }
+    )
+  );
+  await pool(trees, PARALLEL, async (t) => {
+    const g = evals(['generated', '--case', id, '--dir', t.tree], {
+      allowFail: true,
+    });
+    const doc = (g.out.match(/^Document: (.+)$/m) || [])[1];
+    if (g.status !== 0 || !doc || /^LEAK:/m.test(g.out)) return;
+    await grade(doc, theCase.question, `${t.tree}.verdict.json`);
+  });
+  const pick = (mode) =>
+    trees.filter((t) => t.mode === mode).map((t) => t.tree);
+  const sb = evals(
+    [
+      'score',
+      '--case',
+      id,
+      '--expect',
+      'fail',
+      '--record',
+      'before',
+      ...pick('before'),
+    ],
+    { allowFail: true }
+  );
+  const sa = evals(
+    [
+      'score',
+      '--case',
+      id,
+      '--expect',
+      'pass',
+      '--record',
+      'after',
+      ...pick('after'),
+    ],
+    { allowFail: true }
+  );
+  fs.writeFileSync(path.join(dir, 'score.md'), `${sb.out}\n${sa.out}`);
+  row.before = rate(sb.out);
+  row.after = rate(sa.out);
+  if (
+    row.before.runs &&
+    row.before.passed === 0 &&
+    row.after.runs &&
+    row.after.passed === row.after.runs
+  ) {
+    evals(['lesson', '--case', id]);
+    row.outcome = 'rule added';
+  } else if (row.before.passed > 0) {
+    row.outcome = 'no rule needed';
+    row.note = `the spec covers it without the rule in ${row.before.passed} of ${row.before.runs} runs`;
+  } else {
+    row.outcome = 'not proven';
+    row.note = row.after.runs
+      ? `with the rule the spec covers it in ${row.after.passed} of ${row.after.runs} runs`
+      : 'no run was counted: see the logs';
+  }
+}
+
+// ---- main ---------------------------------------------------------------------------
+const started = Date.now();
+if (o.rejected) {
+  const shas = fs
+    .readFileSync(path.resolve(o.rejected), 'utf8')
+    .split(/\s+/)
+    .filter(Boolean);
+  for (const s of shas)
+    evals(
+      [
+        'drop',
+        '--fix',
+        s,
+        '--reason',
+        'rejected in the review of an evals pull request',
+      ],
+      { allowFail: true }
+    );
+}
+const candFile = path.join(work, 'candidates.json');
+say('find: blaming the fixes on the default branch');
+evals(['find', '--json', candFile]);
+const found = readJson(candFile, null);
+if (!found) die(`find wrote no ${candFile}`);
+const keyed = (c) => c.links.some((l) => (l.answer || []).length);
+let pool0;
+const rows = [];
+if (o.fix.length) {
+  pool0 = [];
+  for (const f of o.fix) {
+    const c = found.candidates.find((x) => x.fix.startsWith(f));
+    if (!c)
+      rows.push({
+        fix: f,
+        title: '',
+        outcome: 'skipped',
+        note: 'not a candidate',
+      });
+    else if (c.status !== 'new')
+      rows.push({
+        fix: c.fix,
+        title: c.title,
+        outcome: 'skipped',
+        note: `already ${c.status}`,
+      });
+    else if (!keyed(c))
+      rows.push({
+        fix: c.fix,
+        title: c.title,
+        outcome: 'skipped',
+        note: 'the fix did not change the spec: no answer key to calibrate the question',
+      });
+    else pool0.push(c);
+  }
+} else pool0 = found.candidates.filter((c) => c.status === 'new');
+const chosen = pool0.filter(keyed).slice(0, MAX);
+say(
+  `candidates: ${found.summary.candidatesNew} new, ${found.candidates.filter((c) => c.status === 'new' && keyed(c)).length} with an answer key; taking ${chosen.length}`
+);
+
+for (const c of chosen) {
+  const link = c.links
+    .filter((l) => (l.answer || []).length)
+    .sort((a, b) => b.share - a.share)[0];
+  const row = {
+    fix: c.fix,
+    title: c.title,
+    spec: link.spec,
+    outcome: '',
+    note: '',
+  };
+  rows.push(row);
+  say(`card ${short(c.fix)}: ${c.title}`);
+  const p = await propose(c, link);
+  if (!p) {
+    row.outcome = 'skipped';
+    row.note = 'the card reading returned no valid proposal twice';
+    continue;
+  }
+  Object.assign(row, {
+    proposed: p.outcome,
+    bug: p.bug || '',
+    reason: p.reason || '',
+  });
+  if (p.outcome === 'drop') {
+    evals([
+      'drop',
+      '--fix',
+      c.fix,
+      '--reason',
+      `proposed: ${p.reason || 'not an escape'}`,
+    ]);
+    row.outcome = 'dropped';
+    continue;
+  }
+  const keep = [
+    'keep',
+    '--fix',
+    c.fix,
+    '--class',
+    p.outcome,
+    '--spec',
+    link.spec,
+    '--question',
+    String(p.question || p.reason || 'Recorded only.'),
+  ];
+  if (p.outcome !== 'infrastructure') keep.push('--lesson', String(p.lesson));
+  let request = null;
+  if (p.outcome === 'business') {
+    request = await requestFor(c, link, p.functionalBefore);
+    if (request) {
+      // A key of the bug in the request would count as a leak in every run.
+      const scrub = (c.keys || []).filter(
+        (k) => !keysIn(link.spec).includes(k)
+      );
+      let text = request.text;
+      for (const k of scrub) text = text.split(k).join('');
+      const f = path.join(work, `input-${short(c.fix)}.txt`);
+      fs.writeFileSync(f, text.replace(/[ \t]{2,}/g, ' ').trim() + '\n');
+      keep.push('--input-file', f);
+    }
+  }
+  if (o.force) keep.push('--force');
+  const k = evals(keep, { allowFail: true });
+  const id = (k.out.match(/cases\/([^/]+)\/case\.json/) || [])[1];
+  if (k.status !== 0 || !id) {
+    row.outcome = 'skipped';
+    row.note = (k.err || k.out).trim();
+    continue;
+  }
+  Object.assign(row, {
+    id,
+    question: p.question || '',
+    lesson: p.lesson || '',
+  });
+  if (p.outcome === 'infrastructure') {
+    row.outcome = 'recorded';
+    row.note = 'infrastructure: no eval runs for it';
+    continue;
+  }
+  if (p.outcome === 'business' && !request) {
+    row.outcome = 'needs input';
+    row.note =
+      'no original request found: put it in "input" of the case and run /evals:run';
+    continue;
+  }
+  if (request) row.input = request.from;
+  await runCase(row, c, link, p);
+}
+
+if (!o.fix.length) evals(['mark', '--json', candFile]);
+
+// ---- report -------------------------------------------------------------------------
+const usd = (n) => `$${n.toFixed(2)}`;
+const total = cost.triage + cost.generation + cost.grading;
+const cell = (s) =>
+  String(s || '')
+    .replace(/\|/g, '\\|')
+    .replace(/\s+/g, ' ')
+    .trim();
+const lines = [
+  `## Evals: what the fixes on \`${found.summary.branch}\` teach the specs`,
+  '',
+  `Scanned up to \`${short(found.summary.tip)}\`. ${found.summary.candidatesNew} candidates were not decided; ${chosen.length} were taken in this run${o.fix.length ? ' (named with --fix)' : ` (at most ${MAX})`}. Spec runs: ${RUNS} without the rule and ${RUNS} with it on \`${MODEL}\`; cards and grading on \`${JUDGE}\`.`,
+  '',
+  '| Fix | Bug | Proposed | Outcome | Without the rule | With the rule | Proposed rule |',
+  '|---|---|---|---|---|---|---|',
+  ...rows.map((r) =>
+    [
+      '',
+      `\`${short(r.fix)}\` ${cell(r.title)}`,
+      cell(r.bug),
+      cell(r.proposed),
+      cell(`${r.outcome}${r.note ? `: ${r.note}` : ''}`),
+      r.before ? `${r.before.passed} of ${r.before.runs}` : '',
+      r.after ? `${r.after.passed} of ${r.after.runs}` : '',
+      cell(r.lesson),
+      '',
+    ]
+      .join(' | ')
+      .trim()
+  ),
+  '',
+  `Cost: ${usd(total)} (spec runs ${usd(cost.generation)}, grading ${usd(cost.grading)}, cards ${usd(cost.triage)}). Time: ${Math.round((Date.now() - started) / 60000)} min.`,
+  '',
+  'A rule is added to `context/product/lessons.md` only when every run without it missed the point and every run with it covered it; the other rows keep their case and results and add no rule. Merge to accept every row. Close the pull request to reject all of them: the next run records the candidates of a closed evals pull request as dropped. To reject one row, delete its case directory and its line in `context/product/lessons.md`, and add `{ "fix": "<full sha>", "reason": "rejected in review" }` to `context/evals/dropped.json`; without that entry the next run proposes the fix again.',
+];
+fs.writeFileSync(path.join(work, 'report.md'), lines.join('\n') + '\n');
+fs.writeFileSync(
+  path.join(work, 'summary.json'),
+  JSON.stringify(
+    {
+      tip: found.summary.tip,
+      model: MODEL,
+      judge: JUDGE,
+      runs: RUNS,
+      cost: { ...cost, total },
+      rows,
+    },
+    null,
+    2
+  ) + '\n'
+);
+process.stdout.write(lines.join('\n') + '\n');
+say(`report: ${path.join(work, 'report.md')}`);

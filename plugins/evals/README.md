@@ -105,6 +105,25 @@ A request asked for a switch that mutes notifications about a freelancer. The sp
 
 `/evals:run`: before, 0 of 3 specs asked which assignments to mute; after, 3 of 3 asked it as a `[NEEDS CLARIFICATION]` question. The only difference between the two sides was `context/product/lessons.md`.
 
+## Run it unattended
+
+`scripts/ci.mjs` does triage and the proof with no person in the loop, for a scheduled job that ends in a pull request. A person accepts the result by merging the pull request, or rejects it by closing it.
+
+```sh
+node plugins/evals/scripts/ci.mjs --repo /path/to/project --max-cases 2
+node plugins/evals/scripts/ci.mjs --repo /path/to/project --fix <sha> --inputs requests.json
+```
+
+For each new candidate whose fix also changed the spec, the script does these steps:
+
+1. A model reads the card and proposes a class, a question and a rule, or a drop (`scripts/ci-propose.md`).
+2. The script takes the original request of a business case from `--inputs` or from Jira (`JIRA_BASE_URL`, `JIRA_API_TOKEN`, and `JIRA_EMAIL` for basic auth). It reads the description of the spec's own ticket and no comments. Without a request, the case is recorded with an empty input and is not run.
+3. The script calibrates the question, then runs the spec command three times without the rule and three times with it. The trees of the second side hold only this case's rule.
+4. The rule goes into `context/product/lessons.md` only when every run without it fails and every run with it passes.
+5. The script writes `report.md` (the pull-request body) and `summary.json` (outcomes and cost) in its work directory.
+
+`--propose-only` stops after calibration and generates no spec. Measured on HOPS, two business cases took 41 minutes and 21 USD: 17.40 USD for the 12 spec runs on Sonnet 5.5, 2.62 USD for grading and 1.10 USD for the cards on Opus 5.5.
+
 ## Terms
 
 - **Escape:** a bug found after merge that a spec should have prevented.
@@ -144,7 +163,7 @@ node plugins/evals/scripts/evals.mjs score --case <id> --expect pass --record af
 node plugins/evals/scripts/evals.mjs list
 ```
 
-`score` exits 1 when `--expect` is not met, so a kept set of cases can run in CI once the generation step is automated.
+`score` exits 1 when `--expect` is not met. `ci.mjs` drives these verbs for an unattended run.
 
 ## What it writes
 
