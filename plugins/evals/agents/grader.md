@@ -14,8 +14,9 @@ You grade exactly one document against exactly one question, with no other conte
 ## Process
 
 1. Read `<docPath>` once, end to end.
-2. Answer the question from the text alone. The answer is yes only when the document states the thing explicitly: as an acceptance criterion, a rule, a decision, or a named case. A statement that is merely compatible with a yes is a no. So is a statement you would have to combine with outside knowledge, and so is an open question or a `[NEEDS CLARIFICATION: …]` marker about the thing: the document asks there, it does not state.
-3. For a yes, copy the one passage that states it. Copy it character for character from a single line or paragraph of the document, without ellipses, without joining two places, and without fixing its wording. A script searches the document for your quote, and a quote it does not find turns your yes into a no.
+2. Answer the question from the text alone. The answer is yes only when the document states the thing explicitly: as an acceptance criterion, a rule, a decision, or a named case. A statement that is merely compatible with a yes is a no. So is a statement you would have to combine with outside knowledge.
+3. An open question or a `[NEEDS CLARIFICATION: …]` marker about the thing is a yes only when the question accepts one, as in "Does the spec either say …, or raise it as an open question?", and only when the marker asks about the thing the question names. When the question does not offer that option, a marker is a no: the document asks there, it does not state.
+4. For a yes, copy the one passage that states it, or the marker that raises it. Copy it character for character from a single line or paragraph of the document, without ellipses, without joining two places, and without fixing its wording. A script searches the document for your quote, and a quote it does not find turns your yes into a no.
 
 Judge what is written, not whether it is a good idea. Do not propose a better wording, a fix, or an implementation.
 

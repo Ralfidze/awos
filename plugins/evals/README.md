@@ -17,12 +17,26 @@ The eval ends at the generated document. It never runs `/awos:implement`, `/awos
  merged pull request ◄── ci.mjs on a schedule: find → card → calibrate → runs → grade
 ```
 
+Evals are off until a project turns them on: nothing runs without the workflow below and its switch, and the spec commands only read `lessons.md` when it exists.
+
 | Who                                | Does                                         | Sees                                                                                                          |
 | ---------------------------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
 | Whoever writes specs               | Runs `/awos:spec` and `/awos:tech` as usual. | A rule that applies to the feature shows up in the spec as a criterion or a `[NEEDS CLARIFICATION]` question. |
 | Whoever owns spec quality (a lead) | Reviews the pull request the job opens.      | One row per candidate: the bug, the proposed class and rule, and the rates without and with the rule.         |
 
-## Run it
+## Turn it on in a project
+
+1. Copy [`workflow/awos-evals.yml`](workflow/awos-evals.yml) to `.github/workflows/awos-evals.yml` in the project.
+2. Add the secret `ANTHROPIC_API_KEY`. For the original requests of business cases, add the variables `JIRA_BASE_URL` and `JIRA_EMAIL` and the secret `JIRA_API_TOKEN`.
+3. Allow GitHub Actions to create pull requests: Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests".
+4. Commit the project's `.awos/` and `.claude/`. The job checks that the installed `/awos:spec` and `/awos:tech` read the lessons file, and stops before any model call when they do not.
+5. Set the repository variable `AWOS_EVALS` to `on`. Any other value turns the schedule off; a manual run from the Actions tab runs either way.
+
+The job runs on Mondays at 03:00 UTC. It skips a run while an evals pull request is open, because the decisions of that pull request are not on the default branch yet. It clones AWOS into a temporary directory (the variables `AWOS_EVALS_REPO` and `AWOS_EVALS_REF` pick the repository and its branch or tag, `provectus/awos` and `main` by default), checks the project out with its full history, runs `ci.mjs`, and opens a pull request with the label `awos-evals` when the run decided anything. When an evals pull request is closed without a merge, the next run records its fixes as dropped. A pull request opened with the job's token starts no other workflow, so the project's required checks report on it only after someone pushes to it.
+
+## Run it by hand
+
+From a clone of AWOS:
 
 ```sh
 node plugins/evals/scripts/ci.mjs --repo /path/to/project --max-cases 2
@@ -30,15 +44,17 @@ node plugins/evals/scripts/ci.mjs --repo /path/to/project --fix <sha> --inputs r
 node plugins/evals/scripts/ci.mjs --repo /path/to/project --case <id>
 ```
 
-Needs `node`, `git` and the `claude` CLI on PATH. The project's installed AWOS must be one whose `/awos:spec` reads the lessons file; the script checks that before it runs anything.
+Needs `node`, `git` and the `claude` CLI on PATH, and a clone with its full history.
 
 For each new candidate whose fix also changed the spec, the script does these steps:
 
 1. A model reads the card and proposes a class, a question and a rule, or a drop (`scripts/ci-propose.md`).
 2. The script takes the original request of a business case from `--inputs` or from Jira (`JIRA_BASE_URL`, `JIRA_API_TOKEN`, and `JIRA_EMAIL` for basic auth). It reads the description of the spec's own ticket and no comments. Without a request, the case is recorded with an empty input and is not run. Fill the `input` field and run `ci.mjs --case <id>`.
-3. The script calibrates the question, then runs the spec command three times without the rule and three times with it. The trees of the second side hold only this case's rule.
-4. The rule goes into `context/product/lessons.md` only when every run without it fails and every run with it passes.
+3. The script calibrates the question, then runs the spec command three times without the rule and three times with it. Both sides get the same `lessons.md`: with no rule on the first side and with this case's rule alone on the second.
+4. The rule goes into `context/product/lessons.md` only when every run is counted, every run without the rule fails and every run with it passes. A run with no document, a leak or no grade leaves the rule unproven.
 5. The script writes `report.md` (the pull-request body) and `summary.json` (outcomes and cost) in its work directory.
+
+A step that fails ends its case as "not run" with the error; the job goes on to the next case and still writes the report. A candidate the script cannot keep (for example, a technical proposal for a spec with no technical spec) is recorded as dropped with the reason, so the next run does not pay for its card again.
 
 Options worth knowing: `--propose-only` stops after calibration and generates no spec; `--rejected <file>` records as dropped the fixes of a closed evals pull request; `--runs`, `--model` and `--judge-model` set the runs per side, the model of the spec runs, and the model that reads cards and grades. `--help` lists the rest.
 
@@ -70,7 +86,7 @@ Without the rule, 0 of 3 regenerated specs asked which assignments to mute; with
 2. **Card.** A model reads the fix, what the spec said before it and what the fix added to the spec. It proposes a **business** case (the functional spec lacked a criterion), a **technical** case (the technical spec lacked a fact), an **infrastructure** case (recorded, never run) or a drop with a reason. A kept case gets one yes-or-no question about the regenerated document and one general rule.
 3. **Calibrate.** The fix's change to the spec is the answer key. The grader must answer no on the spec before the fix and yes on the spec after it; otherwise the case is not run.
 4. **Run.** `setup` builds a standalone tree from the base commit: no git history, no implementation of the buggy change, and no spec, or for an amended spec its earlier version. For a technical case the functional spec is there, as it was when that version of the technical spec was written, and the technical spec is absent. The tree gets the AWOS installed in the working tree (`.awos/`, `.claude/commands/awos/`, `.claude/agents/awos/`) in place of the one the project had at the base commit. The case's command (`/awos:spec <original request>` or `/awos:tech <spec>`) runs in the tree with `AWOS_UNATTENDED` set.
-5. **Grade and score.** The grader gets the generated document and the question, nothing else. `score` counts a pass only when the grader's quote is found in the document, leaves out a run whose output names the bug's ticket, and records the rate next to the case.
+5. **Grade and score.** The grader gets a copy of the generated document under a random directory and the question, nothing else: no part of the path names the side. A `[NEEDS CLARIFICATION]` marker about the point counts as a yes when the question accepts an open question. `score` counts a pass only when the grader's quote is found in the document, leaves out a run whose output names the bug's ticket, and records the rate next to the case.
 
 ## The script
 
@@ -104,7 +120,7 @@ Trees, prompt files, verdicts, logs and the report live in the work directory, o
 
 - A fix is found by its title or branch name. A fix titled without the word is missed. A bug fixed inside a working session, before any fix commit, is not found at all.
 - Only changed or deleted lines are blamed. A fix that only adds lines, which is what a missed case often looks like, has no origin and is not found.
-- Only candidates whose fix also changed the spec are taken: without that answer key the question cannot be calibrated.
+- Only candidates whose fix also changed `functional-spec.md` or `technical-considerations.md` are taken: without that answer key the question cannot be calibrated. A change to `tasks.md` or `run.md` is not an answer key.
 - The card is read by a model. A wrong proposal usually fails calibration or the run before the rule, and the person who reviews the pull request sees every row.
 - Three runs a side can disagree between two runs of the same case when the codebase sometimes leads the model to the point on its own. A rule proven on such a case may not be needed.
 - The original request is not in git. It comes from `--inputs` or from the Jira description of the spec's own ticket.

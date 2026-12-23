@@ -5,7 +5,9 @@
 // amended their specs. A fake `claude` stands in for the model: it proposes a
 // business case for one card and a drop for the other, writes a spec with the
 // missing criterion only when the tree's lessons file holds the rule, and
-// grades a document by looking for that criterion. The tests check that the
+// grades a document by looking for that criterion. It refuses to grade a
+// document whose path names a side, so every grade proves the grader is
+// blind. FAKE_* variables bend one step for a test. The tests check that the
 // orchestrator turns that into the files a pull request carries.
 
 const test = require('node:test');
@@ -34,6 +36,7 @@ const reply = (result, usd) =>
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result, total_cost_usd: usd }));
 if (a.includes('evals:grader')) {
   const doc = prompt.match(/<docPath>(.*)<\\/docPath>/)[1];
+  if (/before|after/.test(doc)) process.exit(5);
   const line = fs.readFileSync(doc, 'utf8').split('\\n').find((l) => /guest/.test(l));
   const v = line
     ? { pass: true, quote: line.replace(/^- /, ''), reason: 'it states the case' }
@@ -42,6 +45,12 @@ if (a.includes('evals:grader')) {
 } else if (prompt.startsWith('/awos:spec')) {
   if (process.env.AWOS_UNATTENDED !== '1') process.exit(3);
   const rules = fs.existsSync('context/product/lessons.md') ? fs.readFileSync('context/product/lessons.md', 'utf8') : '';
+  const lock = process.env.FAKE_NO_DOC_ONCE;
+  if (lock && /empty value/.test(rules) && !fs.existsSync(lock)) {
+    fs.writeFileSync(lock, '');
+    reply('Stopped before writing.', 1);
+    process.exit(0);
+  }
   let body = '# Greeting\\n\\n- The page greets the user by name.\\n';
   if (/empty value/.test(rules)) body += '- When the name is empty, the page greets a guest.\\n';
   fs.mkdirSync('context/spec/001-greeting', { recursive: true });
@@ -49,11 +58,11 @@ if (a.includes('evals:grader')) {
   reply('Spec written.', 1);
 } else if (/PROJ-11/.test(prompt)) {
   reply(JSON.stringify({
-    outcome: 'business',
+    outcome: process.env.FAKE_OUTCOME || 'business',
     bug: 'An empty name greeted nobody.',
     reason: 'The spec had no criterion for an empty name.',
     question: 'Does the spec either say what the page shows when the name is empty, or raise it as an open question?',
-    lesson: 'A text built from user data says what it shows for an empty value.',
+    lesson: process.env.FAKE_LESSON || 'A text built from user data says what it shows for an empty value.',
   }), 0.1);
 } else {
   reply(JSON.stringify({ outcome: 'drop', bug: 'The total skipped rows.', reason: 'The spec stated the behaviour and the code did not do it.', question: '', lesson: '' }), 0.1);
@@ -66,7 +75,7 @@ fs.chmodSync(fakeClaude, 0o755);
 const SPEC1 = 'context/spec/001-PROJ-10-greeting';
 const SPEC2 = 'context/spec/002-PROJ-20-total';
 const sha = {};
-function buildRepo(dir) {
+function buildRepo(dir, { lessons = '' } = {}) {
   let day = 0;
   const git = (...args) => {
     const date = `2026-01-${String(day).padStart(2, '0')}T12:00:00+0000`;
@@ -117,7 +126,12 @@ function buildRepo(dir) {
     '.awos/commands/spec.md',
     'Read context/product/lessons.md before you draft.\n'
   );
+  write(
+    '.awos/commands/tech.md',
+    'Read context/product/lessons.md before you draft.\n'
+  );
   write('src/base.js', 'export const one = 1;\n');
+  if (lessons) write('context/product/lessons.md', lessons);
   commit('chore: first commit');
   write(
     `${SPEC1}/functional-spec.md`,
@@ -159,11 +173,15 @@ function buildRepo(dir) {
 }
 
 function runCi(repo, ...args) {
+  return runCiEnv({}, repo, ...args);
+}
+function runCiEnv(env, repo, ...args) {
   const r = spawnSync(
     'node',
     [ci, '--repo', repo, '--claude', fakeClaude, '--runs', '2', ...args],
     {
       encoding: 'utf8',
+      env: { ...process.env, ...env },
     }
   );
   return { status: r.status, out: r.stdout, err: r.stderr };
@@ -230,6 +248,13 @@ test('ci.mjs proves a rule, drops a non-escape and writes a pull-request body', 
     'the report gives the outcome and both rates'
   );
   assert.match(report, /\| dropped \|/, 'the report lists the drop');
+  const marker = report.match(/<!-- awos-evals fixes: ([0-9a-f ]+) -->/);
+  assert.ok(
+    marker &&
+      marker[1].split(' ').includes(sha.fixGreeting) &&
+      marker[1].split(' ').includes(sha.fixTotal),
+    'the report names the fixes it decides, so a closed pull request can reject them'
+  );
   const summary = readJson(path.join(work, 'summary.json'));
   assert.equal(
     summary.cost.generation,
@@ -293,36 +318,202 @@ test('ci.mjs records a business case without a request and runs nothing for it',
   );
 });
 
-test('ci.mjs stops before the runs when the installed spec command reads no lessons file', () => {
+test('ci.mjs stops before any model call when the installed AWOS reads no lessons file', () => {
   const repo = buildRepo(path.join(tmp, 'oldawos', 'project'));
   fs.writeFileSync(
-    path.join(repo, '.awos/commands/spec.md'),
-    'An old spec command.\n'
-  );
-  const inputs = path.join(tmp, 'oldawos', 'inputs.json');
-  fs.writeFileSync(
-    inputs,
-    JSON.stringify({ [sha.fixGreeting]: 'Greet the user by name.' })
+    path.join(repo, '.awos/commands/tech.md'),
+    'An old tech command.\n'
   );
   const work = path.join(tmp, 'oldawos', 'work');
+  const r = runCi(repo, '--work', work);
+  assert.equal(r.status, 2, 'an old AWOS stops the job');
+  assert.match(
+    r.err,
+    /\.awos\/commands\/tech\.md read no lessons file/,
+    'the error names the outdated command'
+  );
+  assert.ok(
+    !fs.existsSync(path.join(repo, 'context/evals')) &&
+      !fs.existsSync(path.join(work, 'cards')),
+    'no card is read and no case is written, so the candidates stay new for the run after the update'
+  );
+});
+
+const greetingInputs = (dir) => {
+  const f = path.join(dir, 'inputs.json');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    f,
+    JSON.stringify({ 'PROJ-10': 'Greet the user by name on the page.' })
+  );
+  return f;
+};
+
+test('ci.mjs gives both sides the same lessons file but for the rule', () => {
+  // The base commit already holds a rule that closes the gap. Before trees
+  // that kept it would pass, and the case would end "no rule needed".
+  const dir = path.join(tmp, 'oldrules');
+  const repo = buildRepo(path.join(dir, 'project'), {
+    lessons:
+      '# Lessons\n\n## Functional spec\n\n- A value shown to a user has a case for an empty value. (case: old)\n\n## Technical spec\n',
+  });
+  const work = path.join(dir, 'work');
   const r = runCi(
     repo,
     '--work',
     work,
     '--inputs',
-    inputs,
+    greetingInputs(dir),
     '--fix',
     sha.fixGreeting
   );
   assert.equal(r.status, 0, r.err);
   assert.match(
     fs.readFileSync(path.join(work, 'report.md'), 'utf8'),
-    /reads no lessons file/,
-    'the report names the outdated AWOS'
+    /\| rule added \| 0 of 2 \| 2 of 2 \|/,
+    'the before trees lose the rules of the base commit, so only this rule is measured'
+  );
+  const lessonsOf = (tree) =>
+    fs.readFileSync(
+      path.join(work, 'proj-11', tree, 'context/product/lessons.md'),
+      'utf8'
+    );
+  assert.ok(
+    !/^- /m.test(lessonsOf('before-1')),
+    'a before tree has a lessons file with no rule'
+  );
+  assert.deepEqual(
+    lessonsOf('after-1')
+      .split('\n')
+      .filter((l) => /^- /.test(l)),
+    [
+      '- A text built from user data says what it shows for an empty value. (case: proj-11)',
+    ],
+    'an after tree has the rule of this case alone'
+  );
+});
+
+test('ci.mjs adds no rule when a run was not counted', () => {
+  const dir = path.join(tmp, 'uncounted');
+  const repo = buildRepo(path.join(dir, 'project'));
+  const work = path.join(dir, 'work');
+  const r = runCiEnv(
+    { FAKE_NO_DOC_ONCE: path.join(dir, 'lock') },
+    repo,
+    '--work',
+    work,
+    '--inputs',
+    greetingInputs(dir),
+    '--fix',
+    sha.fixGreeting
+  );
+  assert.equal(r.status, 0, r.err);
+  assert.match(
+    fs.readFileSync(path.join(work, 'report.md'), 'utf8'),
+    /not proven: 1 of 4 runs were not counted/,
+    'one after run with no document leaves the rule unproven, though every counted run passed'
   );
   assert.ok(
-    !fs.existsSync(path.join(work, 'proj-11', 'calibrate')),
-    'nothing is graded for it'
+    !fs.existsSync(path.join(repo, 'context/product/lessons.md')),
+    'no rule is written'
+  );
+});
+
+test('ci.mjs ends a failing case as not run and still writes the report', () => {
+  const dir = path.join(tmp, 'failing');
+  const repo = buildRepo(path.join(dir, 'project'));
+  const work = path.join(dir, 'work');
+  const r = runCiEnv(
+    { FAKE_LESSON: 'An empty name greets a guest, as PROJ-11 showed.' },
+    repo,
+    '--work',
+    work,
+    '--inputs',
+    greetingInputs(dir)
+  );
+  assert.equal(r.status, 0, `one failed case must not end the job: ${r.err}`);
+  const report = fs.readFileSync(path.join(work, 'report.md'), 'utf8');
+  assert.match(
+    report,
+    /\| not run: evals lesson failed[^|]*names PROJ-11/,
+    'the failed step and its error are in the row of the case'
+  );
+  assert.match(report, /\| dropped \|/, 'the next candidate is still read');
+});
+
+test('ci.mjs records a fix that keep refuses, and gives a second fix of a ticket its own case', () => {
+  const dir = path.join(tmp, 'queue');
+  const repo = buildRepo(path.join(dir, 'project'));
+  // A proposal keep refuses: a technical case on a spec with no technical spec.
+  const refused = runCiEnv(
+    { FAKE_OUTCOME: 'technical' },
+    repo,
+    '--work',
+    path.join(dir, 'w1'),
+    '--fix',
+    sha.fixGreeting
+  );
+  assert.equal(refused.status, 0, refused.err);
+  const dropped = JSON.parse(read(repo, 'context/evals/dropped.json')).find(
+    (d) => d.fix === sha.fixGreeting
+  );
+  assert.match(
+    dropped?.reason || '',
+    /^not kept: .*technical-considerations\.md/,
+    'the refusal is recorded, so the candidate is not proposed and paid for again'
+  );
+
+  // Two fixes named after the same ticket.
+  const repo2 = buildRepo(path.join(dir, 'project2'));
+  fs.mkdirSync(path.join(repo2, 'context/evals/cases/proj-11'), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(repo2, 'context/evals/cases/proj-11/case.json'),
+    JSON.stringify({ id: 'proj-11', fix: '0'.repeat(40), class: 'business' })
+  );
+  const r = runCi(
+    repo2,
+    '--work',
+    path.join(dir, 'w2'),
+    '--inputs',
+    greetingInputs(dir),
+    '--fix',
+    sha.fixGreeting
+  );
+  assert.equal(r.status, 0, r.err);
+  const id = `proj-11-${sha.fixGreeting.slice(0, 7)}`;
+  assert.ok(
+    fs.existsSync(path.join(repo2, `context/evals/cases/${id}/case.json`)),
+    'the second case gets the id of its ticket and its short sha'
+  );
+});
+
+test('ci.mjs records the fixes of a closed evals pull request as dropped', () => {
+  const dir = path.join(tmp, 'rejected');
+  const repo = buildRepo(path.join(dir, 'project'));
+  const list = path.join(dir, 'rejected.txt');
+  fs.writeFileSync(list, `${sha.fixGreeting}\n`);
+  const r = runCi(
+    repo,
+    '--work',
+    path.join(dir, 'work'),
+    '--rejected',
+    list,
+    '--propose-only'
+  );
+  assert.equal(r.status, 0, r.err);
+  const dropped = JSON.parse(read(repo, 'context/evals/dropped.json'));
+  assert.ok(
+    dropped.some(
+      (d) =>
+        d.fix === sha.fixGreeting && /rejected in the review/.test(d.reason)
+    ),
+    'a rejected fix is dropped'
+  );
+  assert.ok(
+    !fs.existsSync(path.join(repo, 'context/evals/cases/proj-11')),
+    'and is not proposed again in the same run'
   );
 });
 

@@ -64,6 +64,7 @@ Follow this process precisely.
 ### Step 3: Propose and Draft the Technical Plan (Interactive)
 
 - You will now fill the template section by section. Your primary goal is to create a concrete plan, making reasonable assumptions and verifying them with the user.
+- When `AWOS_UNATTENDED` is set, ask nothing in this step: write each proposal into the draft as an `**Assumption:**` and go on to Step 4. Under `claude -p` a question here ends the turn before the file is written.
 
 1.  **High-Level Approach:**
     - Based on all context, propose a high-level summary of the technical solution.

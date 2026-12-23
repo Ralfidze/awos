@@ -1067,3 +1067,98 @@ test('score reads a tree, refuses a leaked run, and list reports the recorded ra
     'generated must refuse a directory that setup did not build for the case'
   );
 });
+
+// ---- a small second repository -------------------------------------------------
+function smallRepo(dir) {
+  let d = 0;
+  const g = (...args) => {
+    const date = `2026-02-${String(d).padStart(2, '0')}T12:00:00+0000`;
+    const r = spawnSync(
+      'git',
+      [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        '-c',
+        'core.hooksPath=/dev/null',
+        ...args,
+      ],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GIT_AUTHOR_DATE: date,
+          GIT_COMMITTER_DATE: date,
+        },
+      }
+    );
+    assert.equal(r.status, 0, `fixture: git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const put = (rel, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  const save = (msg) => {
+    d++;
+    g('add', '-A');
+    g('commit', '-q', '-m', msg);
+    return g('rev-parse', 'HEAD');
+  };
+  fs.mkdirSync(dir, { recursive: true });
+  g('init', '-q', '-b', 'main');
+  put('README.md', '# small\n');
+  save('chore: first commit');
+  put('context/spec/001-list/functional-spec.md', '# List\n\n- A list.\n');
+  put('context/spec/001-list/tasks.md', '- [ ] list\n');
+  put('src/list.js', 'export const list = (xs) => xs.slice(1);\n');
+  save('feat: list');
+  put('src/list.js', 'export const list = (xs) => xs.slice(0);\n');
+  put('context/spec/001-list/tasks.md', '- [x] list\n');
+  const fix = save('fix: the list keeps its first item');
+  return { fix };
+}
+const evalsIn = (cwd, ...args) => {
+  const r = spawnSync('node', [script, ...args], { cwd, encoding: 'utf8' });
+  return { status: r.status, out: r.stdout, err: r.stderr };
+};
+
+test('an answer key is the spec document a fix amended, not its task list', () => {
+  const dir = path.join(tmp, 'small');
+  const { fix } = smallRepo(dir);
+  const json = path.join(tmp, 'small-candidates.json');
+  const r = evalsIn(dir, 'find', '--json', json);
+  assert.equal(r.status, 0, r.err);
+  const c = JSON.parse(fs.readFileSync(json, 'utf8')).candidates.find(
+    (x) => x.fix === fix
+  );
+  assert.ok(c, 'the fix is a candidate of the list spec');
+  assert.deepEqual(
+    c.links[0].answer,
+    [],
+    'a fix that only ticked tasks.md has no answer key: it cannot calibrate a question'
+  );
+});
+
+test('find stops on a shallow clone instead of finding nothing', () => {
+  const dir = path.join(tmp, 'small-src');
+  smallRepo(dir);
+  const shallow = path.join(tmp, 'small-shallow');
+  const c = spawnSync(
+    'git',
+    ['clone', '-q', '--depth', '1', `file://${dir}`, shallow],
+    { encoding: 'utf8' }
+  );
+  assert.equal(c.status, 0, c.stderr);
+  const r = evalsIn(shallow, 'find');
+  assert.notEqual(r.status, 0, 'find must fail on a shallow clone');
+  assert.match(
+    r.err,
+    /shallow clone: fetch the full history/,
+    'the error says how to get the history a scan needs'
+  );
+});

@@ -168,6 +168,11 @@ function open(o) {
   const g = gitFor(repo);
   if (!g.tryGit('rev-parse', '--git-dir'))
     die(`${repo} is not a git repository`);
+  // A shallow clone has no history to blame: every scan would find nothing.
+  if (g.tryGit('rev-parse', '--is-shallow-repository').trim() === 'true')
+    die(
+      `${repo} is a shallow clone: fetch the full history first (git fetch --unshallow, or actions/checkout with fetch-depth: 0)`
+    );
   const branch = o.branch || defaultBranch(g.tryGit);
   const keyRe = new RegExp(o['key-pattern'] || DEFAULT_KEY, 'g');
   const keysOf = (s) => [
@@ -452,9 +457,13 @@ function analyzeFix(ctx, f, horizon) {
       ctx.tryGit('diff', '--name-only', `${f.sha}^1`, f.sha, '--', SPEC_ROOT)
     )
   );
+  // The answer key is the spec document the fix amended. A fix that only
+  // ticked tasks.md or updated run.md has none.
   for (const l of links.values())
-    l.answer = [...amended].filter((p) =>
-      p.startsWith(`${SPEC_ROOT}/${l.spec}/`)
+    l.answer = [...amended].filter(
+      (p) =>
+        p.startsWith(`${SPEC_ROOT}/${l.spec}/`) &&
+        SPEC_DOCS.includes(path.posix.basename(p))
     );
   return {
     sha: f.sha,
@@ -1305,7 +1314,13 @@ function cmdAnswer(o) {
     ['after', c.fix],
   ]) {
     const text = ctx.tryGit('show', `${ref}:${file}`);
-    if (!text) die(`${file} is not in ${ref}`);
+    if (!text) {
+      // The fix wrote the document: nothing before it to fail on.
+      process.stdout.write(
+        `No answer key: ${file} is not in ${ref}. The question cannot be calibrated.\n`
+      );
+      return;
+    }
     res[label] = path.join(outDir, `${label}-${name}`);
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(res[label], text);

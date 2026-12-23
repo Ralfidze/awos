@@ -2680,6 +2680,61 @@ test('evals orchestrator, script and grader are wired together', () => {
   );
 });
 
+test('the evals workflow template runs ci.mjs behind its switch and reads back the fixes a closed pull request rejected', () => {
+  // The template is copied into a user's project. The report marker is the
+  // contract between ci.mjs (writes it) and the workflow (reads it back from
+  // closed pull requests into --rejected).
+  const evalsRoot = path.join(repoRoot, 'plugins', 'evals');
+  const wfFile = path.join(evalsRoot, 'workflow', 'awos-evals.yml');
+  assert.ok(
+    fs.existsSync(wfFile),
+    'plugins/evals/workflow/awos-evals.yml must exist — the README tells a project to copy it'
+  );
+  const wf = readUtf8(wfFile);
+  const ci = readUtf8(path.join(evalsRoot, 'scripts', 'ci.mjs'));
+  const marker = '<!-- awos-evals fixes: ';
+  assert.ok(
+    ci.includes(marker) && wf.includes(marker),
+    `ci.mjs must write "${marker}…" into the report and the workflow must read the same marker`
+  );
+  for (const [needle, why] of [
+    [
+      "vars.AWOS_EVALS == 'on'",
+      'the switch: the schedule runs only when AWOS_EVALS is on',
+    ],
+    [
+      'fetch-depth: 0',
+      'the scan blames the history: a shallow clone finds nothing',
+    ],
+    ['plugins/evals/scripts/ci.mjs', 'the job runs the orchestrator'],
+    [
+      '--rejected',
+      'the fixes of a closed evals pull request are recorded as dropped',
+    ],
+    ['--state open', 'no run while an evals pull request is open'],
+    ['RUNNER_TEMP/awos', 'the plugin is cloned outside the workspace'],
+  ])
+    assert.ok(
+      wf.includes(needle),
+      `awos-evals.yml: ${why} (missing "${needle}")`
+    );
+});
+
+test('/awos:tech asks nothing in its drafting step when unattended, so an eval run writes the document', () => {
+  // The evals plugin runs /awos:tech headless for a technical case. Under
+  // `claude -p` a question ends the turn, so a question in Step 3 would stop
+  // the run before Step 4 writes technical-considerations.md.
+  const tech = readUtf8(path.join(repoRoot, 'commands', 'tech.md'));
+  const step3 = tech.slice(
+    tech.indexOf('### Step 3:'),
+    tech.indexOf('### Step 4:')
+  );
+  assert.ok(
+    /When `AWOS_UNATTENDED` is set, ask nothing in this step/.test(step3),
+    'commands/tech.md Step 3 must skip its approval questions when AWOS_UNATTENDED is set and record each proposal as an assumption'
+  );
+});
+
 test('the lessons file has one path and two sections that its writer and its two readers agree on', () => {
   // context/product/lessons.md is written by the evals plugin (`lesson`) and
   // read by two core commands. A heading or path that drifts on one side
